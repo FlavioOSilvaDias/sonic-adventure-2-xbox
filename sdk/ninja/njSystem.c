@@ -399,6 +399,16 @@ void njBlank(void *arg)
     _nj_blank_count_++;
 }
 
+#ifdef XBOX
+/* the port's display has no scan line to read: the wait for the next
+ * frame's start is the host's wait for its next blank (xbox/port/system.c) */
+void port_wait_vsync(void);
+
+void waitVsync(void)
+{
+    port_wait_vsync();
+}
+#else
 void waitVsync(void)
 {
     while (!(SPG_STATUS & SPG_STATUS_LINE)) {
@@ -406,6 +416,7 @@ void waitVsync(void)
     while (SPG_STATUS & SPG_STATUS_LINE) {
     }
 }
+#endif
 
 void G2FifoIsEmpty(Bool *empty)
 {
@@ -579,10 +590,14 @@ void njInitSystem(Int mode, Int frame, Int count)
     kmfSetFatalErrorCallback(njSetERRflag);
     kmSetWaitVsyncCount(_nj_waitvsync_count);
     njInitGlobal();
+#ifndef XBOX
+    /* the port's bus is a retail console's, past the revisions Ninja
+     * refuses, and has no register to read it from */
     if ((BUS_REVISION & BUS_REVISION_MASK) < BUS_REVISION_MIN) {
         njSetBorderColor(BORDER_ORANGE);
         _NJ_GO_TO_LOOP();
     }
+#endif
 }
 
 void njChangeSystem(Int mode, Int frame, Int count)

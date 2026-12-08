@@ -363,7 +363,7 @@ void njCnkSimplePlist(Sint16 *plist, Sint32 clipnum, NJS_CNK_SIMPLE_BUF *vbuf)
                 break;
             }
             if (end) {
-                njEndVertex(end);
+                njEndVertexChunk(end);
             }
         }
         /* size counts the chunk's halfwords after the size halfword. plist

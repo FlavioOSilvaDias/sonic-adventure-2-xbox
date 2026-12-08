@@ -180,6 +180,10 @@
  * blank. stage_run adds DRAW_MARGIN units to draw_time */
 #define BLANKS_PER_TIME 0.001F
 #define DRAW_MARGIN 120.0F
+#ifdef XBOX
+/* the port's steps: a frame's gap past this many blanks is a load's */
+#define BLANKS_MOST 8
+#endif
 
 /* the pause menu's choices, in the order of its rows. a menu without
  * PAUSE_RESTART has PAUSE_ROWS_NO_RESTART rows */
@@ -2115,6 +2119,21 @@ static int stage_run(void)
     if (frame_step_count >= FRAME_STEPS + 1) {
         frame_step_count = FRAME_STEPS;
     }
+#ifdef XBOX
+    /* the port renders a frame's lists at its end, after its blank, where
+     * the console's PowerVR renders them as the next frame runs: the
+     * render's end the timer notes (timer.c's timer_end_of_render) was then
+     * a whole frame and more from the frame's start, and the steps above
+     * rounded it up, two for a frame of one blank. the console's design is
+     * a step a blank: so the port steps the blanks the last frame took, up
+     * to FRAME_STEPS. a gap longer than BLANKS_MOST, a load's, steps once */
+    {
+        int port_frame_blanks(void);
+        int blanks = port_frame_blanks();
+
+        frame_step_count = blanks < 1 || blanks > BLANKS_MOST ? 1 : blanks > FRAME_STEPS ? FRAME_STEPS : blanks;
+    }
+#endif
     if (game_state.two_players != 0 && frame_step_count <= SOLO_STEPS) {
         frame_step_count = PAIR_STEPS;
     }

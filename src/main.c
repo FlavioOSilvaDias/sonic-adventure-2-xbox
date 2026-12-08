@@ -87,7 +87,12 @@
 /* njInitMatrix uses this array in place. The linker must align its first
  * slot for MOVCA.L, and each 64-byte slot preserves that alignment. */
 #pragma section 32
-#ifdef NONMATCHING
+#ifdef XBOX
+/* x86 moves a matrix float by float, so a matrix keeps SHC's 4-byte
+ * alignment. the stack keeps its cache line's */
+static NJS_MATRIX matrix_stack[MATRIX_DEPTH]
+    __attribute__((aligned(SH4_CACHE_LINE_BYTES)));
+#elif defined(NONMATCHING)
 /* aligndata32 is SHC's pragma, so this side aligns the stack by attribute.
  * the typedef below fails the compile, as an array of -1 chars, unless
  * NJS_MATRIX is 64 bytes aligned to 8 and the stack is 8192 bytes aligned to

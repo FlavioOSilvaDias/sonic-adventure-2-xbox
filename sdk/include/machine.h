@@ -20,6 +20,14 @@
 /* set_imask and get_imask write and read SR's interrupt mask. IMASK_ALL masks
  * every interrupt, and 0 masks none. get_vbr returns VBR, the base address of
  * the exception and interrupt handlers */
+#ifdef XBOX
+/* the port layer defines the three: x86 has no SR or VBR. the mask it keeps
+ * orders the game's threads and callbacks as the console's interrupts were
+ * ordered (XBOX.md#architecture) */
+void _builtin_set_imask(int mask);
+int _builtin_get_imask(void);
+void *_builtin_get_vbr(void);
+#endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
 /* SR's interrupt mask: SR_IMASK_BITS, from bit SR_IMASK_SHIFT */
@@ -63,6 +71,12 @@ __attribute__((always_inline)) static inline void *_builtin_get_vbr(void)
 
 /* set_fpscr and get_fpscr write and read FPSCR. its bit FPSCR_DN has the FPU
  * take a denormal operand as zero */
+#ifdef XBOX
+/* the port layer defines the two over SSE's MXCSR: its rounding mode as
+ * FPSCR's RM, and its flush of denormals as DN */
+void _builtin_set_fpscr(int cr);
+int _builtin_get_fpscr(void);
+#endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
 /* this side's set_fpscr keeps FPSCR's PR, SZ and FR as they are, where
@@ -83,6 +97,27 @@ __attribute__((always_inline)) static inline void *_builtin_get_vbr(void)
  * instruction's precision. angle counts 65536 to a full turn, and only its
  * low 16 bits are read. FSRRA: 1 over the square root of x, to the
  * instruction's precision */
+#ifdef XBOX
+/* FSCA by the console's own table, which the port layer holds; FSRRA
+ * exact, where the console's is an estimate */
+struct sh4_sincos {
+    float sin, cos;
+};
+struct sh4_sincos port_sincos16(unsigned short angle);
+
+static inline void _builtin_fsca(long angle, float *sinv, float *cosv)
+{
+    struct sh4_sincos pair = port_sincos16((unsigned short)angle);
+
+    *sinv = pair.sin;
+    *cosv = pair.cos;
+}
+
+static inline float _builtin_fsrra(float x)
+{
+    return 1.0F / __builtin_sqrtf(x);
+}
+#endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
 /* FSCA writes its pair directly to FR0 and FR1. Binding both outputs here
@@ -108,6 +143,22 @@ static inline void _builtin_fsca(long angle, float *sinv, float *cosv)
 
 /* Load the sixteen floats at mx into XMTRX. The row type guarantees only
  * float alignment. SH4ZAM uses paired transfers when mx is 8-byte aligned. */
+#ifdef XBOX
+#include <sse/sh4_sse.h>
+/* XMTRX is the port's: XF0 to XF15 in order, one for the whole game, in
+ * 1ST_READ.BIN's image (xbox/port/xmtrx.c) */
+extern float sh4_xmtrx[16];
+
+static inline void _builtin_ld_ext(float (*mx)[4])
+{
+    const float *from = (const float *)mx;
+    int k;
+
+    for (k = 0; k < 16; k++) {
+        sh4_xmtrx[k] = from[k];
+    }
+}
+#endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
 /* this side loads through SH4ZAM's unaligned load, which takes any
@@ -121,6 +172,17 @@ static inline void _builtin_ld_ext(float (*mx)[4])
 #define ld_ext(mx) _builtin_ld_ext(mx)
 
 /* Store XMTRX at mx with the same alignment contract as ld_ext. */
+#ifdef XBOX
+static inline void _builtin_st_ext(float (*mx)[4])
+{
+    float *to = (float *)mx;
+    int k;
+
+    for (k = 0; k < 16; k++) {
+        to[k] = sh4_xmtrx[k];
+    }
+}
+#endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
 /* this side stores through SH4ZAM's unaligned store, as ld_ext loads */
@@ -135,6 +197,14 @@ static inline void _builtin_st_ext(float (*mx)[4])
 /* FTRV: set vec2 to XMTRX times vec1, each a vector of four floats. part i of
  * vec2 is the inner product of vec1 with XMTRX's floats i, i + 4, i + 8 and
  * i + 12, to the instruction's precision. vec2 may be vec1 */
+#ifdef XBOX
+/* Flycast's FTRV: each sum's products as doubles, rounded once
+ * (sse/sh4_sse.h) */
+static inline void _builtin_ftrv(float *vec1, float *vec2)
+{
+    sh4_sse_ftrv(sh4_xmtrx, vec1, vec2);
+}
+#endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
 /* FTRV reads and writes FV0, FR0 to FR3, which the four register variables
@@ -159,6 +229,13 @@ static inline void _builtin_ftrv(float *vec1, float *vec2)
 
 /* TAS.B: in one indivisible operation, set bit 7 of the byte at addr and
  * return whether the byte was 0 */
+#ifdef XBOX
+/* an atomic OR of bit 7, which x86's LOCK OR gives */
+static inline int _builtin_tas(char *addr)
+{
+    return __atomic_fetch_or(addr, (char)0x80, __ATOMIC_SEQ_CST) == 0;
+}
+#endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
 /* GCC writes no TAS.B for C, so this side's asm does. its memory clobber keeps
@@ -179,6 +256,15 @@ static inline int _builtin_tas(char *addr)
 
 /* PREF: prefetch the cache line at p. at a store queue address, write that
  * store queue to memory */
+#ifdef XBOX
+/* x86 has no store queues: the port's stand-in for them writes memory
+ * directly, so a flush need only keep the stores before it in order */
+static inline void _builtin_prefetch(void *p)
+{
+    (void)p;
+    __asm__ volatile("" : : : "memory");
+}
+#endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
 /* PREF at a store queue address writes out the stores before it, so no load
@@ -193,6 +279,10 @@ static inline void _builtin_prefetch(void *p)
 
 /* TRAPA: raise a trap exception with vector, a constant from 0 to 255. the
  * handler at VBR + 0x100 finds vector times 4 in TRA */
+#ifdef XBOX
+/* every trap the tree takes stops the game, as the console's handlers do */
+#define _builtin_trapa(vector) __builtin_trap()
+#endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
 /* this side's asm takes vector as TRAPA's immediate. its memory clobber keeps
@@ -205,6 +295,29 @@ static inline void _builtin_prefetch(void *p)
 
 /* the string intrinsics, which SHC compiles to calls to the C runtime's
  * _slow_strcpy and _slow_strcmp1 */
+#ifdef XBOX
+/* C's loops, where the console's runtime takes R0 and R1 outside C's
+ * calling convention. sdk/runtime/strcpy.c's strcpy calls _builtin_strcpy,
+ * so neither calls the C library. the comparison is by signed chars, as
+ * _slow_strcmp1's */
+static inline char *_builtin_strcpy(char *s1, const char *s2)
+{
+    char *to = s1;
+
+    while ((*to++ = *s2++) != '\0') {
+    }
+    return s1;
+}
+
+static inline int _builtin_strcmp(const char *s1, const char *s2)
+{
+    while (*s1 != '\0' && *s1 == *s2) {
+        s1++;
+        s2++;
+    }
+    return (int)*(const signed char *)s1 - (int)*(const signed char *)s2;
+}
+#endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
 /* _slow_strcpy takes s1 in R0 and s2 in R1, outside C's calling convention.

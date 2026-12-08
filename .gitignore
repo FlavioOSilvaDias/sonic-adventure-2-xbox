@@ -40,3 +40,20 @@ __pycache__/
 # and a linked program and a memory card's save, outside build/
 *.[Ee][Ll][Ff]
 *.[Vv][Mm][Ss]
+
+# the port to the Xbox (XBOX.md): the Xbox host's build outputs under nxdk,
+# its objects, dependency files, XBE and map, and the DSP program it
+# generates
+/xbox/host/xbox/bin/
+/xbox/host/xbox/build/
+/xbox/host/xbox/main.exe
+/xbox/host/xbox/main.map
+/xbox/host/xbox/.sound_*
+*.obj
+*.c.d
+*.cpp.d
+# Python's caches of the tools and the tests
+__pycache__/
+# the marks Windows writes beside a downloaded file, which a copy into WSL
+# keeps, as beside a disc's tracks
+*:Zone.Identifier

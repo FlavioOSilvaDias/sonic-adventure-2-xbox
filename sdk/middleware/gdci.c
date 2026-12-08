@@ -204,7 +204,13 @@ void gdCiClose(struct gdci_obj *obj)
          * and this call passes none. R4 still holds gdCiClose's own obj, so
          * gdCiStopTr stops that file's read all the same (BSR at
          * 0x8c15a25a) */
+#ifdef XBOX
+        /* x86's call passes no R4: the port passes obj, the file the
+         * console's call stops */
+        gdCiStopTr(obj);
+#else
         gdCiStopTr();
+#endif
     }
     gdFsClose(obj->gdfs);
     gdci_free(obj);

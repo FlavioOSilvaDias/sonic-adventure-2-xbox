@@ -171,6 +171,20 @@ Sint32 njLoadTextureLow(NJS_TEXSURFACE *surface, Uint32 *source)
     Sint32 level;
 
     format = (surface->Type >> TEXSURFACE_FORMAT_SHIFT) & NJD_TEXFMT_TYPE_MASK;
+#ifdef XBOX
+    /* the port: a texture the host has converted ahead is noted by its place
+     * in video memory, and its bytes stay where they are
+     * (xbox/port/kamui.c). the Xbox disc's file holds such a texture cut
+     * down to its key. a surface is Kamui's descriptor, field for field */
+    {
+        int port_texture_load(const KMSURFACEDESC *surface,
+                              const void *texture);
+
+        if (port_texture_load((const KMSURFACEDESC *)surface, source)) {
+            return 0;
+        }
+    }
+#endif
     if (SURFACE_KIND(surface) == KM_SURFACETYPE_SMALLVQ_TEXTURE) {
         njConvertSmallVQToMemAll(surface, source);
     } else if (format == NJD_TEXFMT_TWIDDLED_MM) {

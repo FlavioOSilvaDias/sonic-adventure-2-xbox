@@ -1436,6 +1436,11 @@ Float njInvertSqrt(Float n);
 /* n's tangent, to the precision of FSCA's sine over its cosine */
 Float njTan(Angle n);
 /* SHC's sqrtf and fabsf intrinsics, whose names have one leading underscore */
+#ifdef XBOX
+/* SSE's SQRTSS and a cleared sign bit, as the SH-4's FSQRT and FABS */
+#define _builtin_sqrtf __builtin_sqrtf
+#define _builtin_fabsf __builtin_fabsf
+#endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
 /* GCC spells them __builtin_sqrtf and __builtin_fabsf */
@@ -2440,6 +2445,13 @@ extern NJS_TEXERRSTAT _nj_texerr_;
 /* the Kamui vertex context Ninja draws with */
 extern struct tagKMVERTEXCONTEXT *_nj_current_ctx_;
 
+#ifdef XBOX
+/* the port's models of the SH-4's FPU instructions and its XMTRX
+ * (XBOX.md#architecture), and the Dreamcast port's features, which the
+ * Xbox port keeps */
+#include <sh4.h>
+#include "../../engine/dc/port.h"
+#endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
 /* GCC's inline helpers on SH4ZAM. they come last, after every prototype they

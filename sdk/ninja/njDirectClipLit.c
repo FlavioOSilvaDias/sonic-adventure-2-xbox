@@ -460,6 +460,19 @@ Uint32 *njDirectD8NearClip(NJS_DIRECT_GLOBAL_D8 *strip, Sint32 span,
     return direct_queue;
 }
 
+#ifdef XBOX
+/* the port sends a D8 model the host can transform as a run of its own
+ * (xbox/port/direct.c), and any other through njDirectDrawD8 */
+Uint32 *port_direct_draw_d8(const struct direct_lighting *light, void **cursor,
+                            Uint32 *queue, Uint32 count,
+                            const NJS_DIRECT_HEAD *head, Bool opaque);
+#define DRAW_D8(light_record, cursor, queue, count)                            \
+    port_direct_draw_d8((light_record), (cursor), (queue), (count), head,      \
+                        &(queue) == &opaque_queue)
+#else
+#define DRAW_D8(light_record, cursor, queue, count)                            \
+    njDirectDrawD8((light_record), (cursor), (queue), (count))
+#endif
 /* draw count strips from cursor, which each drawer moves past the strips it
  * draws. a model that crosses the near plane takes the drawers that clip */
 #define DRAW_LIST(light_record, queue, count)                                  \
@@ -469,8 +482,7 @@ Uint32 *njDirectD8NearClip(NJS_DIRECT_GLOBAL_D8 *strip, Sint32 span,
                 (queue) =                                                      \
                     njDirectDraw((light_record), &cursor, (queue), (count));   \
             } else {                                                           \
-                (queue) =                                                      \
-                    njDirectDrawD8((light_record), &cursor, (queue), (count)); \
+                (queue) = DRAW_D8((light_record), &cursor, (queue), (count));  \
             }                                                                  \
         } else {                                                               \
             if (!head->mode) {                                                 \

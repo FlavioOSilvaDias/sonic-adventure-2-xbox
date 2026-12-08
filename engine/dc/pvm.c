@@ -8,6 +8,9 @@
 #include <string.h>
 
 #include "engine/dc/pvm.h"
+#ifdef XBOX
+#include "xbox/port/texhash.h"
+#endif
 
 /* the most textures the check takes in one archive */
 #define PVM_CAPACITY 512
@@ -94,6 +97,15 @@ static Uint32 texture_chunk_size(const Uint8 *p, Uint32 size)
     if (size < PVRT_HEAD) {
         return 0;
     }
+#ifdef XBOX
+    /* the Xbox disc's texture cut down to its key (xbox/host/xbox/xboxtex.c's
+     * -stubs), which the port's kmLoadTexture finds in the host's pack by the
+     * key, copying none of the chunk: it is taken at its own size */
+    if (size >= PVRT_HEAD + TEXSTUB_BYTES &&
+        memcmp(p + PVRT_HEAD, TEXSTUB_MAGIC, sizeof(TEXSTUB_MAGIC) - 1) == 0) {
+        return size;
+    }
+#endif
     format = le32(p + DATA_AT(pvrt_chunk, header.nTextureType));
     type = format & NJD_TEXFMT_TYPE_MASK;
     width = le16(p + DATA_AT(pvrt_chunk, header.nWidth));

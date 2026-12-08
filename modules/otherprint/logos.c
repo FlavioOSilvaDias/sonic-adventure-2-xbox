@@ -213,9 +213,11 @@ static void logos_step(struct task *task)
         break;
     case MODE_SONIC_TEAM_OUT:
         if (FADE_TO(0.0F)) {
-#ifdef NONMATCHING
+#if defined(NONMATCHING) && !defined(XBOX)
             /* this side shows the SH4ZAM splash where its texture loads,
-             * and goes on as shipped where it doesn't */
+             * and goes on as shipped where it doesn't. the Xbox port, which
+             * takes none of SH4ZAM's code, shows none, and goes on as
+             * shipped */
             if (sh4zam_splash_load()) {
                 work->mode = MODE_SH4ZAM_IN;
                 break;

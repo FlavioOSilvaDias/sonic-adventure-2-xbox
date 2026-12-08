@@ -169,7 +169,13 @@ Sint32 syBtCfgSet(Sint32 permit, void *work);
 /* invalidate the instruction cache. the function must run uncached, so
  * syCacheICI calls it through its P2 address */
 void syCacheICI_P2_(void);
+#ifdef XBOX
+/* x86's code has no uncached view to run from: the port calls the
+ * function itself, which has nothing to invalidate */
+#define syCacheICI() syCacheICI_P2_()
+#else
 #define syCacheICI() ((void (*)(void))(P2_BASE | (Uint32)syCacheICI_P2_))()
+#endif
 /* drop every operand cache line, and write none of them back. the function
  * must run uncached */
 void syCacheOCI_P2_(void);
@@ -184,8 +190,13 @@ typedef Uint32 SY_CACHE_FORM;
  * syCachePurgeAll, set CCR to form and invalidate both caches. the function
  * must run uncached, so syCacheInit calls it through its P2 address */
 void syCacheInit_P2_(SY_CACHE_FORM form);
+#ifdef XBOX
+/* as syCacheICI: the function itself */
+#define syCacheInit(form) syCacheInit_P2_(form)
+#else
 #define syCacheInit(form)                                                      \
     ((void (*)(SY_CACHE_FORM))(P2_BASE | (Uint32)syCacheInit_P2_))(form)
+#endif
 /* each of these must run uncached, through its P2 address.
  * syCacheFinish_P2_ purges the operand cache, then turns both caches off,
  * with every interrupt masked. syCacheGetForm_P2_ returns CCR.

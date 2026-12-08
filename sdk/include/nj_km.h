@@ -13,8 +13,17 @@
 #define SQ_OFFSET 0x03ffffff
 /* @hack type: QACR0 and QACR1 as plain Uint32s, where volatile ones would
  * do */
+#ifdef XBOX
+/* the store queues' area registers, which the Xbox's flash ROM covers at
+ * the console's addresses: the port's, which nothing reads, as x86's
+ * stores to the queues' view reach memory on their own (xbox/port/system.c) */
+extern volatile Uint32 port_qacr[2];
+#define QACR0 (port_qacr[0])
+#define QACR1 (port_qacr[1])
+#else
 #define QACR0 (*(Uint32 *)0xff000038)
 #define QACR1 (*(Uint32 *)0xff00003c)
+#endif
 #define QACR_AREA 0x1c
 #define QACR_AREA_SHIFT 24
 /* the store queue address that writes to address */
@@ -203,6 +212,23 @@ Uint32 *njEndModifier(Uint32 *sq);
  * vertex. the copy's next address for the polygon's list becomes the memory
  * address that sq stands for */
 void njEndVertex(const Uint32 *sq);
+/* njEndVertex for the Chunk drawers' polygons (njCnkModelS.c, njCnkModelE.c
+ * and their multi-light walkers) */
+#ifdef XBOX
+/* the port takes the strips the polygon's kernel sent, from the header at
+ * the list's next address to sq's, as a run of the host's, and leaves the
+ * header and a model parameter naming the run in their place
+ * (xbox/port/render.c): the end of what it left, in the list's view, or end
+ * as it was where the strips stay in the list */
+Uint32 *port_capture(Uint32 *start, Uint32 *end, int translucent);
+#define njEndVertexChunk(sq)                                                   \
+    njEndVertex(port_capture(                                                  \
+        *_nj_listtype_,                                                        \
+        (Uint32 *)(((Uint32)(sq) & SQ_OFFSET) | _nj_sq_base_),                 \
+        _nj_listtype_ == &_nj_parameterkm_.trans))
+#else
+#define njEndVertexChunk(sq) njEndVertex(sq)
+#endif
 
 /* make texture n of _nj_current_texlist the texture polygons draw with. a
  * texture whose globalIndex and bank are current already changes nothing.

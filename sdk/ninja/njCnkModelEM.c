@@ -236,7 +236,7 @@ void njCnkEasyMultiPlist(Sint16 *plist, Sint32 clipnum,
                 break;
             }
             if (end) {
-                njEndVertex(end);
+                njEndVertexChunk(end);
             }
         }
         /* size counts the chunk's halfwords after the size halfword. plist

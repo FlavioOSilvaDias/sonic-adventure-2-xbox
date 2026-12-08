@@ -352,6 +352,15 @@ static Bool overlay_callback(const void *slot, Uint32 size, Uint32 header_size,
 {
     uintptr_t base = (uintptr_t)slot;
 
+#ifdef XBOX
+    /* the port's overlays keep their code apart from their data, in the
+     * code areas past 0x10000000 (tools/pclink.py), where x86's functions
+     * may start on any byte */
+    (void)base;
+    (void)size;
+    (void)header_size;
+    return callback >= 0x10000000U && callback < 0x20000000U;
+#endif
     /* The garden writes its area through P1 and calls the P0 entry. */
     if (callback < 0x20000000U && base >= 0x80000000U && base < 0xa0000000U) {
         callback |= (uintptr_t)0x80000000U;

@@ -98,6 +98,17 @@ void _its(const unsigned char *value, char *digits, int n);
  * long double. SHC's runtime64 route builds them without -fpu=single, where a
  * long double is 8 bytes, as a double is. under GCC's -m4-single-only a
  * double is 4 bytes, and a long double 8 */
+#if defined(XBOX) && defined(double)
+/* the port's pc.mk defines double as float where SHC's -fpu=single makes it
+ * one, which would read these long double as long float. so a caller
+ * spells the 8-byte double by its mode. runtime64, which defines them,
+ * keeps long double, 8 bytes under config/pc.mk's -mlong-double-64, which
+ * passes as this double does */
+typedef float multiprec_double __attribute__((mode(DF)));
+#define MULTIPREC_DOUBLE multiprec_double
+#else
+#define MULTIPREC_DOUBLE long double
+#endif
 
 /* a double is little-endian. its top halfword is its fourth, and its high
  * word its second */
@@ -123,16 +134,16 @@ void _its(const unsigned char *value, char *digits, int n);
  * fraction's leading 1 is its first byte's top bit. the sign is 1 or -1. a
  * subnormal is normalized, with an exponent of 0 or below. value must not be
  * zero: the call never returns for a zero */
-void _unpack(long double value, signed char *sign, short *exponent,
+void _unpack(MULTIPREC_DOUBLE value, signed char *sign, short *exponent,
              unsigned char *fraction);
 /* an estimate of value's decimal exponent: frexp's exponent of value times
  * the double nearest 0.301, truncated toward zero. value must be finite. the
  * product rounds in the current FPSCR mode before conversion to int. an
  * exponent of 1000 gives 301 in nearest mode and 300 in round-toward-zero
  * mode */
-int _log10(long double value);
+int _log10(MULTIPREC_DOUBLE value);
 /* what value is: finite, a NaN or an infinity */
-int _duchek(long double value);
+int _duchek(MULTIPREC_DOUBLE value);
 enum { DUCHEK_FINITE, DUCHEK_NAN, DUCHEK_INFINITE };
 /* split value into a sign and an integer of digits decimal digits, times 10
  * to a scale. *sign gets 1 or -1, the 8 bytes at integer get the integer, and
@@ -142,7 +153,7 @@ enum { DUCHEK_FINITE, DUCHEK_NAN, DUCHEK_INFINITE };
  *
  * it returns XTI_NAN for a NaN, XTI_PLUS_INFINITY or XTI_MINUS_INFINITY for
  * an infinity, and XTI_FINITE otherwise */
-int _xti(long double value, int digits, unsigned char *integer, int *scale,
+int _xti(MULTIPREC_DOUBLE value, int digits, unsigned char *integer, int *scale,
          signed char *sign);
 enum { XTI_MINUS_INFINITY = -1, XTI_FINITE, XTI_PLUS_INFINITY, XTI_NAN };
 

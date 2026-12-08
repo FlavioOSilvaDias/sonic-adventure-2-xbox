@@ -76,7 +76,7 @@ endif
 # assignments of it, so any other could change what make builds with no
 # stamp of the change. A misspelt setting would change nothing, and make
 # would not say so
-SETTINGS := CC WIBO R08 R11 R13 R26 R32 SH_ELF DC_LTO_JOBS SH4ZAM GDI DISC_FILES V HUNG GRACE SOURCE FETCH_TIMEOUT
+SETTINGS := CC WIBO R08 R11 R13 R26 R32 SH_ELF DC_LTO_JOBS SH4ZAM GDI DISC_FILES V HUNG GRACE SOURCE FETCH_TIMEOUT XBOX_SETTINGS
 UNLISTED := $(filter-out $(SETTINGS),$(foreach v,$(.VARIABLES),$(if $(filter command line,$(origin $v)),$v)))
 ifneq ($(UNLISTED),)
 $(error $(UNLISTED): make takes no such setting; make help lists those it takes)
@@ -91,9 +91,14 @@ COMPILING  := $(filter-out accept clean format help lint review stub-includes te
 # which dc.mk alone builds or fetches. A fault in dc.mk stops only a run
 # that names one of these goals. SHC_GOALS is the rest of this run's goals
 # that compile, a file among them: those that may run SHC's tools
-DC_GOALS   := $(filter dc dc-check dc-images dc-files dc-disc build/dc/%,$(MAKECMDGOALS))
+# XBOX_GOALS, the port to the Xbox's (XBOX.md), read dc.mk too, for its
+# lists, and then pc.mk, the port's rules
+XBOX_GOALS := $(filter xbox-pc-test xbox-pc-test-link xbox-pc-test-host xbox-pc-test-run xbox xbox-disc sndreplay \
+	build/pc/%,$(MAKECMDGOALS))
+DC_GOALS   := $(strip $(filter dc dc-check dc-images dc-files dc-disc build/dc/%,$(MAKECMDGOALS)) $(XBOX_GOALS))
 DC_MK_GOALS := $(strip $(DC_GOALS) $(filter tools/sh-elf/% tools/sh4zam/%,$(MAKECMDGOALS)))
-SHC_GOALS  := $(filter-out dc dc-check dc-images dc-files dc-disc build/dc/% tools/sh-elf/% tools/sh4zam/%,$(COMPILING))
+SHC_GOALS  := $(filter-out dc dc-check dc-images dc-files dc-disc build/dc/% tools/sh-elf/% tools/sh4zam/% \
+	$(XBOX_GOALS),$(COMPILING))
 PINNED     := $(filter tools/%,$(WIBO) $(foreach r,$(RELEASES),$($r)/shc.exe))
 LLVM       := tools/llvm/bin
 CLANG_TOOLS := $(LLVM)/clang-format $(LLVM)/clang-tidy
@@ -1019,6 +1024,9 @@ endif
 # their lines stand here
 ifneq ($(DC_MK_GOALS),)
 include dc.mk
+endif
+ifneq ($(XBOX_GOALS),)
+include pc.mk
 endif
 ## build GCC's objects and censuses; check the Chao archives
 dc:

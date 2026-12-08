@@ -7,8 +7,16 @@
 #include <machine.h>
 
 /* the store queue address control registers, one for each queue */
+#ifdef XBOX
+/* the port's, which the Xbox's flash ROM covers at the console's addresses
+ * (nj_km.h's XBOX side) */
+extern volatile KMDWORD port_qacr[2];
+#define QACR0 (port_qacr[0])
+#define QACR1 (port_qacr[1])
+#else
 #define QACR0 (*(volatile KMDWORD *)0xff000038)
 #define QACR1 (*(volatile KMDWORD *)0xff00003c)
+#endif
 /* a store to an address in SQ_AREA goes to a store queue. a prefetch of the
  * address writes the queue to memory. the queue lands at the address's
  * SQ_OFFSET bits, within the 64 MB area its QACR register names. an address

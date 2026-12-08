@@ -111,6 +111,18 @@ Sint32 buInit(Sint32 capacity, Sint32 drives, void *workspace,
         }
     }
     buInitializeFlag = 1;
+#ifdef XBOX
+    /* the port's cards are in their drives from the start: the server's pass
+     * that finds them and queues each one's mount runs here, as a blank
+     * would run it. a caller that asks for a directory before the next blank
+     * then waits on the mount (BUD_ERR_BUSY), as on the console, where a
+     * blank came first: on the Xbox the boot's frame ran late, card_check's
+     * one frame's wait returned at once, and it asked before any pass, a
+     * drive not mounted, so no card (MCWARN.PRS's warning at each boot) */
+    if (result == 0) {
+        buExecServer();
+    }
+#endif
     set_imask(mask);
     return result;
 }

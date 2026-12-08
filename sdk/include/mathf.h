@@ -17,10 +17,14 @@ float logf(float x);
 float modff(float value, float *iptr);
 float powf(float x, float y);
 /* sqrtf is SHC's float square root intrinsic, an FSQRT */
-#ifdef DREAMCAST
+#if defined(DREAMCAST) || defined(XBOX)
 #define sqrtf _builtin_sqrtf
 #else
 float sqrtf(float x);
+#endif
+#ifdef XBOX
+/* SSE's SQRTSS, correctly rounded as the SH-4's FSQRT */
+#define _builtin_sqrtf __builtin_sqrtf
 #endif
 #ifdef DREAMCAST
 #ifdef NONMATCHING
