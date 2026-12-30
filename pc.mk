@@ -123,6 +123,9 @@ $(patsubst %.c,build/pc/%.o,$(filter $(PC_SH2C),$($1.sources))): build/pc/%.o: b
 	$$(Q)$$(call pc,$$($1.includes),$$($1.flags))
 endef
 $(foreach r,$(ROUTES),$(eval $(call pc_route,$r)))
+# The region route's source holds REGION's value (config/compilers.mk), so
+# its object is made again where the build's region changes
+$(region.sources:%.c=build/pc/%.o): build/region.txt
 
 # A source of config/pc.mk's PC_SH2C compiles from build/pc/sh2c/: its
 # shipped side, which tools/shc_side.py cuts from its guards, but where

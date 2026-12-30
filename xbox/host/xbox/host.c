@@ -2935,35 +2935,53 @@ static DWORD __stdcall run_game(LPVOID unused)
             *(volatile int *)skip = 1;
         }
     }
-    /* HOST_LANGUAGE: the console's language, which the game asks for its
-     * text and voices (shinobi2.c's port_language): japanese, english,
-     * german, french, spanish or italian, or its number, 0 to 5. English
-     * unless it says */
-    if (setting("HOST_LANGUAGE") != NULL) {
+    /* the console's language, which the game asks for its text and voices
+     * (shinobi2.c's port_language): the dashboard's, English where the disc
+     * has no text in it or the console gives none. HOST_LANGUAGE sets
+     * another: japanese, english, german, french, spanish or italian, or
+     * its number, 0 to 5. the game's own Italian is English (src/main.c) */
+    {
         static const char *const names[6] = {"japanese", "english", "german", "french", "spanish", "italian"};
+        /* by the dashboard's number: none, English, Japanese, German,
+         * French, Spanish, Italian. Korean, Chinese and Portuguese follow */
+        static const unsigned char dashboard_languages[] = {1, 1, 0, 2, 3, 4, 5};
         const char *asked = setting("HOST_LANGUAGE");
+        const char *from = "the dashboard's";
         ULONG language = symbol_address(&main_symbols, "port_language");
+        ULONG type, length, dashboard = 0;
         int k, value = -1;
 
-        for (k = 0; k < 6; k++) {
-            const char *a = asked, *b = names[k];
+        if (asked != NULL) {
+            for (k = 0; k < 6; k++) {
+                const char *a = asked, *b = names[k];
 
-            while (*a != '\0' && (*a | 0x20) == *b) {
-                a++, b++;
+                while (*a != '\0' && (*a | 0x20) == *b) {
+                    a++, b++;
+                }
+                if (*a == '\0' && *b == '\0') {
+                    value = k;
+                }
             }
-            if (*a == '\0' && *b == '\0') {
-                value = k;
+            if (value < 0 && asked[0] >= '0' && asked[0] <= '5' && asked[1] == '\0') {
+                value = asked[0] - '0';
+            }
+            if (value < 0) {
+                logf_("host: HOST_LANGUAGE=%s: no such language\n", asked);
+            } else {
+                from = "HOST_LANGUAGE's";
             }
         }
-        if (value < 0 && asked[0] >= '0' && asked[0] <= '5' && asked[1] == '\0') {
-            value = asked[0] - '0';
+        if (value < 0) {
+            if (ExQueryNonVolatileSetting(XC_LANGUAGE, &type, &dashboard, sizeof dashboard, &length) != 0) {
+                dashboard = 0;
+            }
+            value = dashboard < sizeof dashboard_languages ? dashboard_languages[dashboard] : 1;
         }
-        if (value >= 0 && language != 0) {
+        if (language != 0) {
             *(volatile int *)language = value;
-            logf_("host: the console's language: %s\n", names[value]);
-        } else {
-            logf_("host: HOST_LANGUAGE=%s: no such language\n", asked);
         }
+        logf_("host: the console's language: %s, %s (the dashboard's number is %lu)%s\n", names[value], from, dashboard,
+              language != 0 ? "" : ", but the images have no port_language");
     }
     logf_("host: running main at 0x%08lx, MXCSR 0x%04x\n", (ULONG)game_main, fpu_as_console());
     game_start_time = KeQueryPerformanceCounter();
