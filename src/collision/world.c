@@ -1,9 +1,8 @@
 /* the collision world: the land, which it draws too, the objects tasks put
  * in it, and gravity */
 #ifdef NONMATCHING
-/* FLT_MAX and INT_MAX, by which this side's world_load_block_grid bounds a
- * cell's size and the bitmap's */
-#include <float.h>
+/* INT_MAX bounds the block bitmap's size. UCHAR_MAX bounds the
+ * length of a run in land_index. */
 #include <limits.h>
 #endif
 #include <mathf.h>
@@ -29,7 +28,10 @@
 #include "system/util.h"
 
 #ifdef NONMATCHING
-/* port_wide, which grows this side's clip under 16:9 */
+/* port_wide, which grows this side's clip under 16:9, and njDirectClip /
+ * direct_clip for pre-transform terrain frustum culling */
+#include <nj_direct_draw.h>
+
 #include "engine/dc/port.h"
 #endif
 
@@ -161,6 +163,40 @@ static Float block_grid_x = 0.0F;
 static Float block_grid_z = 0.0F;
 static Float block_grid_cell_x = 50.0F;
 static Float block_grid_cell_z = 50.0F;
+#ifdef NONMATCHING
+/* faster: world_list_near and world_collect_near_players rotate centers via
+ * SH4ZAM vector helpers and never touch XMTRX, so omit their outer matrix
+ * push/pop pairs */
+#define WORLD_NEAR_PUSH() ((void)0)
+#define WORLD_NEAR_POP() ((void)0)
+#else
+#define WORLD_NEAR_PUSH() njPushMatrixEx()
+#define WORLD_NEAR_POP() njPopMatrixEx()
+#endif
+
+#ifdef NONMATCHING
+/* faster: batched direct draw entry points from njDirectClipLit.c, and direct
+ * SH4ZAM vector rotation for world_list_near / world_collect_near_players */
+void njDirectDrawBegin(void);
+void njDirectDrawObjectBatched(NJS_DIRECT_HEAD *model);
+void njDirectDrawEnd(void);
+
+static shz_vec3_t world_rotate_center(const NJS_OBJECT *object)
+{
+    shz_vec3_t v =
+        shz_vec3_init(object->model->center.x, object->model->center.y,
+                      object->model->center.z);
+
+    if (object->evalflags & NJD_EVAL_ZXY_ANG) {
+        return shz_vec3_rotate_yxz_u16(v, (Uint16)object->ang[1],
+                                       (Uint16)object->ang[0],
+                                       (Uint16)object->ang[2]);
+    }
+    return shz_vec3_rotate_zyx_u16(v, (Uint16)object->ang[2],
+                                   (Uint16)object->ang[1],
+                                   (Uint16)object->ang[0]);
+}
+#endif
 static Sint32 block_grid_columns = 0;
 static Sint32 block_grid_rows = 0;
 /* the POOL_OBJECTS objects world_pool_alloc lends */
@@ -275,11 +311,52 @@ static void world_clear_added(void)
     return; /* NOLINT(readability-redundant-control-flow) */
 }
 
+#ifdef NONMATCHING
+/* City Escape groups 2,205 entries into 48 runs of equal block masks.
+ * The masks stay fixed for the life of the land. Keep just the lengths
+ * so each camera can skip a hidden run after reading its first mask.
+ * A run longer than 255 takes another byte. Sand Ocean fills all 96
+ * slots. If the lengths do not fit, test one entry at a time. */
+#define LAND_RUNS 96
+static Uint8 land_lengths[LAND_RUNS];
+static int land_indexed;
+
+static void land_index(const struct land_table *land)
+{
+    int count = land->drawn >= 0 ? land->drawn : land->count;
+    const struct land_entry *entries = land->entries;
+    int first = 0;
+    int runs = 0;
+
+    land_indexed = 0;
+    while (first < count) {
+        int length = 1;
+
+        /* When most entries pass, walking runs of three costs about
+         * as much as testing each entry. Require a longer average. */
+        if (runs == LAND_RUNS || (runs + 1) * 3 >= count) {
+            return;
+        }
+        while (first + length < count && length < UCHAR_MAX &&
+               entries[first + length].blocks == entries[first].blocks) {
+            length++;
+        }
+        land_lengths[runs++] = length;
+        first += length;
+    }
+    land_indexed = count;
+}
+#endif
+
 /* empty the world and forget the land and its task, as world_alloc says */
 static void world_reset(void)
 {
     world_count = 0;
     world_land = NULL;
+#ifdef NONMATCHING
+    /* The next land may occupy the same memory with different masks. */
+    land_indexed = 0;
+#endif
     /* @hack spelling: the two nulls in one chained assignment, where
      * world_land_task's statement, then world_land_work's, would do */
     world_land_work = (struct task_work *)(world_land_task = NULL);
@@ -339,6 +416,10 @@ int world_land_start(struct land_table *land)
     /* @hack redundant: a goto no path reaches */
     goto load;
 load:
+#ifdef NONMATCHING
+    /* Index the fixed block masks before the first view. */
+    land_index(world_land);
+#endif
     fun_8c059fb2();
     world_land_load_textures();
     return 1;
@@ -389,6 +470,23 @@ static Bool grid_indices_fit(const Uint8 *pixels, Uint32 size, Uint32 bits,
     return TRUE;
 }
 
+/* whether a cell's size is a positive normal float short of infinity, which
+ * world_blocks_at may divide by. the FPSCR's DN bit takes a subnormal as 0.
+ * this reads the bits, which hold under any of GCC's float flags, where a
+ * compare with FLT_MAX holds only where GCC takes a float as maybe infinite:
+ * a positive float's sign bit is clear, a subnormal's exponent field is 0,
+ * and an infinity's or a NaN's is all ones */
+static Bool cell_size_fits(Float size)
+{
+    union {
+        Float value;
+        Sint32 bits;
+    } word;
+
+    word.value = size;
+    return word.bits >= 0x00800000 && word.bits < 0x7f800000;
+}
+
 /* Pass the palette extent separately at the compiled entry point. Stage
  * callers use the array-sized declaration in world.h. */
 #undef world_load_block_grid
@@ -418,8 +516,7 @@ int world_load_block_grid(const char *name,
     Sint32 length;
 
     if (colors == NULL || color_count == 0 || origin == NULL || cell == NULL ||
-        !(cell->x > 0.0F && cell->x <= FLT_MAX && cell->z > 0.0F &&
-          cell->z <= FLT_MAX)) {
+        !cell_size_fits(cell->x) || !cell_size_fits(cell->z)) {
         return 0;
     }
     length = read_block_bitmap(name);
@@ -602,12 +699,46 @@ int world_load_block_grid(char *name, struct land_block_color *colors,
 }
 #endif
 
+#ifdef NONMATCHING
+/* Compare the two views of RAM in P1. Keep the caller's view for
+ * compilation and for the address the next loader receives. */
+static Bool land_fits(Uint32 buf, Uint32 size, Uint32 limit)
+{
+    Uint32 start = buf | 0x80000000U;
+
+    return start >= (Uint32)(uintptr_t)STAGE_SLOT && start < limit &&
+           size < limit - start;
+}
+
+/* The gardens, race entrance and kindergarten have the demo workspace
+ * to themselves. The race and lobby use fixed buffers below it. */
+static Uint32 build_land(struct land_table *land, Uint32 buf, Uint32 limit);
+
 Uint32 world_build_land(struct land_table *land, Uint32 buf)
+{
+    return build_land(land, buf, (Uint32)(uintptr_t)DEMO_AREA);
+}
+
+Uint32 world_build_chao_land(struct land_table *land, Uint32 buf)
+{
+    return build_land(land, buf, (Uint32)(uintptr_t)MESSAGE_AREA | 0x80000000U);
+}
+
+static Uint32 build_land(struct land_table *land, Uint32 buf, Uint32 limit)
+#else
+Uint32 world_build_land(struct land_table *land, Uint32 buf)
+#endif
 {
     struct land_entry *entry;
     Uint32 next;
     int left;
 
+#ifdef NONMATCHING
+    /* Reject an invalid cursor before rounding it up can wrap it. */
+    if (!land_fits(buf, 0, limit)) {
+        return buf;
+    }
+#endif
     if (game_state.split_screen == 1) {
         NJS_POINT2 tiles[2];
 
@@ -633,17 +764,31 @@ Uint32 world_build_land(struct land_table *land, Uint32 buf)
             if (entry->flags & LAND_NO_FOG) {
                 njFogDisable();
             }
+#ifdef NONMATCHING
+            /* Keep the size separate until the bounds check. */
+            next =
+                njCnkDirectObjectCompileSize((NJS_CNK_OBJECT *)entry->object);
+#else
             next = buf + njCnkDirectObjectCompileSize(
                              (NJS_CNK_OBJECT *)entry->object);
+#endif
             if (entry->flags & LAND_NO_FOG) {
                 njFogEnable();
             }
+#ifdef NONMATCHING
+            /* An exact fit stops the build too, as on the disc. */
+            if (!land_fits(buf, next, limit)) {
+                break;
+            }
+            next += buf;
+#else
             /* @bug logic: compares next with DEMO_AREA as numbers, so the
              * bound never holds for a buf in the RAM's alias at H'0C000000,
              * which four Chao binaries pass (CMP/HS R1,R8 at 0x8c02aa76) */
             if (next >= (Uint32)DEMO_AREA) {
                 break;
             }
+#endif
             if (entry->flags & LAND_NO_FOG) {
                 njFogDisable();
             }
@@ -688,6 +833,12 @@ Uint32 world_build_land_at_origin(struct land_table *land, Uint32 buf)
     Uint32 next;
     int left;
 
+#ifdef NONMATCHING
+    /* Reject an invalid cursor before rounding it up can wrap it. */
+    if (!land_fits(buf, 0, (Uint32)(uintptr_t)DEMO_AREA)) {
+        return buf;
+    }
+#endif
     if (game_state.split_screen == 1) {
         NJS_POINT2 tiles[2];
 
@@ -732,17 +883,30 @@ Uint32 world_build_land_at_origin(struct land_table *land, Uint32 buf)
                 if (entry->flags & LAND_NO_FOG) {
                     njFogDisable();
                 }
+#ifdef NONMATCHING
+                /* Keep the size separate until the bounds check. */
+                next = njCnkDirectObjectCompileSize((NJS_CNK_OBJECT *)&copy);
+#else
                 next =
                     buf + njCnkDirectObjectCompileSize((NJS_CNK_OBJECT *)&copy);
+#endif
                 if (entry->flags & LAND_NO_FOG) {
                     njFogEnable();
                 }
+#ifdef NONMATCHING
+                /* An exact fit stops the build too, as on the disc. */
+                if (!land_fits(buf, next, (Uint32)(uintptr_t)DEMO_AREA)) {
+                    break;
+                }
+                next += buf;
+#else
                 /* @bug logic: the bound never holds for a buf in the RAM's
                  * alias at H'0C000000, as in world_build_land (CMP/HS R1,R9 at
                  * 0x8c02acb6) */
                 if (next >= (Uint32)DEMO_AREA) {
                     break;
                 }
+#endif
                 if (entry->flags & LAND_NO_FOG) {
                     njFogDisable();
                 }
@@ -903,6 +1067,129 @@ static void world_land_draw_entries(void)
     njSetDirectClip();
     light_apply(LIGHT_LAND);
     drawn = world_drawn;
+#ifdef NONMATCHING
+    /* faster: frustum-cull each entry before translating or rotating it, skip
+     * zero transforms and unchanged matrix_load_parent calls, prefetch the
+     * next entry, and batch njGetkmPointer / njSetkmPointer / QACR writes
+     * across built direct-draw models */
+    {
+        Bool batch_open = FALSE;
+        Bool dirty;
+
+        if (world_land->flags & LAND_AT_ORIGIN) {
+            for (left = world_drawn_count; left > 0; drawn++, left--) {
+                if (left > 1) {
+                    SHZ_PREFETCH(drawn[1]);
+                }
+                entry = *drawn;
+                if (njDirectClip((Float *)&entry->center,
+                                 (Float *)&direct_clip) == 0) {
+                    continue;
+                }
+                object = entry->object;
+                dirty = FALSE;
+                if (object->pos[0] != 0.0F || object->pos[1] != 0.0F ||
+                    object->pos[2] != 0.0F) {
+                    njTranslateEx((NJS_VECTOR *)object->pos);
+                    dirty = TRUE;
+                }
+                if (((object->ang[0] | object->ang[1] | object->ang[2]) &
+                     0xffff) != 0) {
+                    if (((object->ang[0] | object->ang[2]) & 0xffff) == 0) {
+                        njRotateY(NULL, object->ang[1]);
+                    } else {
+                        njRotateEx(object->ang, 0);
+                    }
+                    dirty = TRUE;
+                }
+                if (game_state.builds_drawn == 1 &&
+                    (entry->flags & LAND_BUILT)) {
+                    if (!batch_open) {
+                        njDirectDrawBegin();
+                        batch_open = TRUE;
+                    }
+                    njDirectDrawObjectBatched(entry->built);
+                } else {
+                    if (batch_open) {
+                        njDirectDrawEnd();
+                        batch_open = FALSE;
+                    }
+                    if (entry->flags & LAND_NO_FOG) {
+                        njFogDisable();
+                    }
+                    if (entry->flags & LAND_SIMPLE) {
+                        njCnkSimpleDrawModel((NJS_CNK_MODEL *)object->model);
+                    } else {
+                        njCnkEasyDrawModel((NJS_CNK_MODEL *)object->model);
+                    }
+                    if (entry->flags & LAND_NO_FOG) {
+                        njFogEnable();
+                    }
+                }
+                if (dirty) {
+                    matrix_load_parent();
+                }
+            }
+        } else {
+            for (left = world_drawn_count; left > 0; drawn++, left--) {
+                if (left > 1) {
+                    SHZ_PREFETCH(drawn[1]);
+                }
+                entry = *drawn;
+                if (game_state.builds_drawn == 1 &&
+                    (entry->flags & LAND_BUILT)) {
+                    if (!batch_open) {
+                        njDirectDrawBegin();
+                        batch_open = TRUE;
+                    }
+                    njDirectDrawObjectBatched(entry->built);
+                } else {
+                    if (njDirectClip((Float *)&entry->center,
+                                     (Float *)&direct_clip) == 0) {
+                        continue;
+                    }
+                    if (batch_open) {
+                        njDirectDrawEnd();
+                        batch_open = FALSE;
+                    }
+                    object = entry->object;
+                    dirty = FALSE;
+                    if (object->pos[0] != 0.0F || object->pos[1] != 0.0F ||
+                        object->pos[2] != 0.0F) {
+                        njTranslateEx((NJS_VECTOR *)object->pos);
+                        dirty = TRUE;
+                    }
+                    if (((object->ang[0] | object->ang[1] | object->ang[2]) &
+                         0xffff) != 0) {
+                        if (((object->ang[0] | object->ang[2]) & 0xffff) == 0) {
+                            njRotateY(NULL, object->ang[1]);
+                        } else {
+                            njRotateEx(object->ang, 0);
+                        }
+                        dirty = TRUE;
+                    }
+                    if (entry->flags & LAND_NO_FOG) {
+                        njFogDisable();
+                    }
+                    if (entry->flags & LAND_SIMPLE) {
+                        njCnkSimpleDrawModel((NJS_CNK_MODEL *)object->model);
+                    } else {
+                        njCnkEasyDrawModel((NJS_CNK_MODEL *)object->model);
+                    }
+                    if (entry->flags & LAND_NO_FOG) {
+                        njFogEnable();
+                    }
+                    if (dirty) {
+                        matrix_load_parent();
+                    }
+                }
+            }
+        }
+        if (batch_open) {
+            njDirectDrawEnd();
+        }
+    }
+#else
     if (world_land->flags & LAND_AT_ORIGIN) {
         for (left = world_drawn_count; left > 0; drawn++, left--) {
             entry = *drawn;
@@ -955,6 +1242,7 @@ static void world_land_draw_entries(void)
             }
         }
     }
+#endif
     njPopMatrixEx();
     draw_control_clear(DRAW_CONTROL_SHADOW);
 }
@@ -1142,6 +1430,66 @@ static Sint32 world_blocks_at(Sint32 blocks, Float x, Float z)
     return blocks;
 }
 
+#ifdef NONMATCHING
+/* Walk entries in source order up to the draw cap. Inline this so
+ * the compiler drops the block test wherever the caller has already
+ * accepted the whole run and passes -1. Reject on either side of each
+ * axis before finishing the squared distance. */
+static inline __attribute__((always_inline)) int
+land_collect(struct land_entry *entry, int left, Sint32 blocks, int count,
+             Float clip, Float px, Float py, Float pz)
+{
+    Float reach;
+    Float dx, dy, dz;
+    Float distance;
+    Uint32 flags;
+
+    for (; left > 0; left--, entry++) {
+        if (left > 2) {
+            SHZ_PREFETCH(entry + 2);
+        }
+        if (entry->blocks != 0 && (blocks & entry->blocks) == 0) {
+            continue;
+        }
+        flags = entry->flags;
+        if (!(flags & LAND_DRAWN)) {
+            continue;
+        }
+        reach = entry->radius;
+        if (!(flags & LAND_FAR)) {
+            reach += clip;
+        } else {
+            reach += _nj_far_clip_;
+        }
+        dx = px - entry->center.x;
+        if (shz_fabsf(dx) > reach) {
+            continue;
+        }
+        dy = py - entry->center.y;
+        if (shz_fabsf(dy) > reach) {
+            continue;
+        }
+        dz = pz - entry->center.z;
+        if (shz_fabsf(dz) > reach) {
+            continue;
+        }
+        /* Keep the rounding at the clip sphere. The original GCC
+         * loop squares y first, then adds x and z by FMAC. */
+        distance = __builtin_fmaf(dx, dx, dy * dy);
+        distance = __builtin_fmaf(dz, dz, distance);
+        reach *= reach;
+        if (distance > reach) {
+            continue;
+        }
+        world_drawn[count++] = entry;
+        if (count >= DRAWN_MAX) {
+            return count;
+        }
+    }
+    return count;
+}
+#endif
+
 /* list in world_drawn the entries the land draws this frame, up to DRAWN_MAX.
  * it takes them from the land's first drawn entries, or all of them where drawn
  * is negative. an entry must have LAND_DRAWN. its sphere must come within half
@@ -1166,6 +1514,11 @@ static void world_land_list_drawn(void)
     Float px;
     Float py;
     Float pz;
+#ifdef NONMATCHING
+    /* land_collect tests each sphere on this side. */
+    int left;
+    int count;
+#else
     Float reach;
     Float delta;
     Float distance;
@@ -1174,6 +1527,7 @@ static void world_land_list_drawn(void)
     /* @hack spelling: flags, a local for entry->flags, where entry->flags
      * read in place would do */
     Uint32 flags;
+#endif
 
     /* @hack spelling: the mask picked by a test of camera_current_index,
      * where land_block_mask[camera_current_index] would do for a
@@ -1187,23 +1541,51 @@ static void world_land_list_drawn(void)
      * x's statement, then y's, would do */
     offset.x = offset.y = 0.0F;
 #ifdef NONMATCHING
-    /* the port's 16:9 grows the clip, so that the sphere below reaches as
-     * far along the view's side edges as it does at 4:3. an edge leaves the
-     * sphere at the clip times the cosine of its angle from the view's
-     * middle */
+    /* faster: cache the 16:9 clip scale factor by screen width and distance so
+     * steady frames skip two FSQRTs and an FDIV while still widening the
+     * sphere to reach as far along the 16:9 side edges as at 4:3 */
     if (port_wide) {
-        Float half = _nj_screen_.w * 0.5F;
+        static Float wide_clip_w = 0.0F;
+        static Float wide_clip_dist = 0.0F;
+        static Float wide_clip_scale = 1.0F;
+        Float w = _nj_screen_.w;
         Float dist = _nj_screen_.dist;
-        Float scale_x = dist * WIDE_ASPECT;
 
-        clip *= dist * njSqrt((scale_x * scale_x) + (half * half)) /
-                (scale_x * njSqrt((dist * dist) + (half * half)));
+        if (w != wide_clip_w || dist != wide_clip_dist) {
+            Float half = w * 0.5F;
+            Float scale_x = dist * WIDE_ASPECT;
+
+            wide_clip_w = w;
+            wide_clip_dist = dist;
+            wide_clip_scale = dist *
+                              njSqrt((scale_x * scale_x) + (half * half)) /
+                              (scale_x * njSqrt((dist * dist) + (half * half)));
+        }
+        clip *= wide_clip_scale;
     }
 #endif
     /* @hack spelling: clip halved after offset.z takes its negated half, not
      * halved first, with offset.z = -clip */
     offset.z = -(clip * 0.5F);
     clip *= 0.5F;
+#ifdef NONMATCHING
+    /* Two FSCAs turn the offset. Keep the linked SH-4 calculation's
+     * three FMACs explicit. Splitting the loop can make GCC round
+     * the products before it adds the camera position, changing
+     * which spheres touch the edge. */
+    camera = camera_views[camera_current_index];
+    {
+        shz_sincos_t rot_x = shz_sincosu16((Uint16)camera->ang.x);
+        shz_sincos_t rot_y = shz_sincosu16((Uint16)camera->ang.y);
+        Float xz = offset.z * rot_x.cos;
+
+        x = camera->pos.x;
+        z = camera->pos.z;
+        px = __builtin_fmaf(xz, rot_y.sin, x);
+        py = __builtin_fmaf(clip, rot_x.sin, camera->pos.y);
+        pz = __builtin_fmaf(xz, rot_y.cos, z);
+    }
+#else
     njPushMatrix(&_nj_unit_matrix_);
     /* @hack spelling: the camera read again for each turn and for camera,
      * not read once into camera ahead of the turns */
@@ -1217,6 +1599,7 @@ static void world_land_list_drawn(void)
     py = camera->pos.y + offset.y;
     z = camera->pos.z;
     pz = z + offset.z;
+#endif
     blocks &= world_blocks_at(blocks, x, z);
     /* @hack spelling: the blocks stored by a test of camera_current_index,
      * where land_blocks[camera_current_index] would do for a
@@ -1228,6 +1611,35 @@ static void world_land_list_drawn(void)
     }
     count = 0;
     left = world_land->drawn >= 0 ? world_land->drawn : world_land->count;
+#ifdef NONMATCHING
+    /* Test each run's mask once. A zero mask belongs to every view.
+     * Read flags, centers and radii again for each camera. */
+    if (left <= 0) {
+        world_drawn_count = 0;
+        return;
+    }
+    if (blocks == -1) {
+        count = land_collect(entry, left, -1, count, clip, px, py, pz);
+    } else if (land_indexed != left) {
+        count = land_collect(entry, left, blocks, count, clip, px, py, pz);
+    } else {
+        const Uint8 *run = land_lengths;
+
+        while (left > 0) {
+            int length = *run++;
+
+            if (!entry->blocks || (entry->blocks & blocks)) {
+                count =
+                    land_collect(entry, length, -1, count, clip, px, py, pz);
+                if (count == DRAWN_MAX) {
+                    break;
+                }
+            }
+            entry += length;
+            left -= length;
+        }
+    }
+#else
     /* @hack spelling: left-- as the loop's test, where left > 0 with left--
      * in the step would do */
     for (; left--; entry++) {
@@ -1255,22 +1667,12 @@ static void world_land_list_drawn(void)
         if (delta > reach) {
             continue;
         }
-#ifdef NONMATCHING
-        /* SHC adds each square below by FMAC, which rounds the sum once */
-        distance = __builtin_fmaf(delta, delta, distance);
-#else
         distance += delta * delta;
-#endif
         delta = pz - entry->center.z;
         if (delta > reach) {
             continue;
         }
-#ifdef NONMATCHING
-        /* SHC adds this square by FMAC too */
-        distance = __builtin_fmaf(delta, delta, distance);
-#else
         distance += delta * delta;
-#endif
         /* @hack spelling: reach squared in place, where distance > reach *
          * reach would do */
         reach *= reach;
@@ -1285,6 +1687,7 @@ static void world_land_list_drawn(void)
             return;
         }
     }
+#endif
     world_drawn_count = count;
 }
 
@@ -1306,7 +1709,7 @@ void world_list_near(Float x, Float y, Float z, Float radius)
     Sint16 count;
 
     world_count = 0;
-    njPushMatrixEx();
+    WORLD_NEAR_PUSH();
     for (added = &world_near_added[world_near_added_count - 1];
          added >= world_near_added; added--) {
         object = added->object;
@@ -1319,6 +1722,18 @@ void world_list_near(Float x, Float y, Float z, Float radius)
             dy = y - object->pos[1] - object->model->center.y;
             dz = z - object->pos[2] - object->model->center.z;
         } else {
+#ifdef NONMATCHING
+            /* faster: rotate the model's center directly via SH4ZAM vector
+             * rotations without resetting or multiplying XMTRX */
+            shz_vec3_t rotated = world_rotate_center(object);
+
+            center.x = rotated.x;
+            center.y = rotated.y;
+            center.z = rotated.z;
+            dx = x - object->pos[0] - center.x;
+            dy = y - object->pos[1] - center.y;
+            dz = z - object->pos[2] - center.z;
+#else
             njUnitMatrix(NULL);
             if (object->evalflags & NJD_EVAL_ZXY_ANG) {
                 njRotateY(NULL, object->ang[1]);
@@ -1333,12 +1748,13 @@ void world_list_near(Float x, Float y, Float z, Float radius)
             dx = x - object->pos[0] - center.x;
             dy = y - object->pos[1] - center.y;
             dz = z - object->pos[2] - center.z;
+#endif
         }
         /* @hack spelling: distance, a local for the sum the test reads once,
          * where the sum in the test would do */
 #ifdef NONMATCHING
-        /* SHC's sum: dy's square by FMUL, then dx's and dz's added by FMAC */
-        distance = __builtin_fmaf(dz, dz, __builtin_fmaf(dx, dx, dy * dy));
+        /* faster: SH4ZAM's squared length in place of the shipped sum */
+        distance = shz_vec3_magnitude_sqr(shz_vec3_init(dx, dy, dz));
 #else
         distance = (dx * dx) + (dy * dy) + (dz * dz);
 #endif
@@ -1354,13 +1770,7 @@ void world_list_near(Float x, Float y, Float z, Float radius)
             if (scale > object->scl[2]) {
                 scale = object->scl[2];
             }
-#ifdef NONMATCHING
-            /* SHC adds the scaled radius to radius by FMAC */
-            reach =
-                __builtin_fmaf(object->model->r, scale, radius) + ADDED_MARGIN;
-#else
             reach = (object->model->r * scale) + radius + ADDED_MARGIN;
-#endif
         }
         /* @hack spelling: reach squared in place, where distance < reach *
          * reach would do */
@@ -1374,17 +1784,24 @@ void world_list_near(Float x, Float y, Float z, Float radius)
             world_count++;
             out++;
             if (world_count >= WORLD_OBJECTS) {
-                njPopMatrixEx();
+                WORLD_NEAR_POP();
                 return;
             }
         }
     }
-    njPopMatrixEx();
+    WORLD_NEAR_POP();
     /* @hack spelling: world_land_enabled compared with TRUE, where
      * world_land_enabled alone would do */
     if (world_land_enabled == TRUE && world_land != NULL) {
         for (entry = world_near_land, count = world_near_land_count; count > 0;
              entry++, count--) {
+#ifdef NONMATCHING
+            /* faster: prefetch two 32-byte land entries ahead while in bounds
+             */
+            if (count > 2) {
+                SHZ_PREFETCH(entry + 2);
+            }
+#endif
             if (!(entry->flags & LAND_COLLIDES)) {
                 continue;
             }
@@ -1397,6 +1814,14 @@ void world_list_near(Float x, Float y, Float z, Float radius)
             /* @hack spelling: dx = dx - x, where dx -= x would do */
             dx = dx - x;
             dz -= z;
+#ifdef NONMATCHING
+            /* faster: compare squared distance against (entry->radius +
+             * radius)^2 to avoid an FSQRT on every land entry */
+            dy = (entry->flags & WORLD_FLAT) ? 0.0F : dy - y;
+            distance = shz_vec3_magnitude_sqr(shz_vec3_init(dx, dy, dz));
+            reach = entry->radius + radius;
+            if (reach > 0.0F && distance < reach * reach) {
+#else
             /* @hack spelling: each difference squared in place, where the
              * squares taken in njSqrt's argument would do */
             dx *= dx;
@@ -1412,6 +1837,7 @@ void world_list_near(Float x, Float y, Float z, Float radius)
             distance = njSqrt(dx + dy + dz) - radius;
             reach = entry->radius;
             if (distance < reach) {
+#endif
                 out->flags = entry->flags;
                 out->owner = NULL;
                 out->object = entry->object;
@@ -1481,7 +1907,7 @@ void world_collect_near_players(void)
     world_count = 0;
     world_near_added_count = 0;
     near_added = world_near_added;
-    njPushMatrixEx();
+    WORLD_NEAR_PUSH();
     for (added = &world_added[world_added_count - 1]; added >= world_added;
          added--) {
         owner = added->owner;
@@ -1493,6 +1919,15 @@ void world_collect_near_players(void)
                 object_pos = object->pos;
                 model_center = &object->model->center.x;
             } else {
+#ifdef NONMATCHING
+                /* faster: rotate the model's center directly via SH4ZAM vector
+                 * rotations without resetting or multiplying XMTRX */
+                shz_vec3_t rotated = world_rotate_center(object);
+
+                center.x = rotated.x;
+                center.y = rotated.y;
+                center.z = rotated.z;
+#else
                 njUnitMatrix(NULL);
                 if (object->evalflags & NJD_EVAL_ZXY_ANG) {
                     njRotateY(NULL, object->ang[1]);
@@ -1504,6 +1939,7 @@ void world_collect_near_players(void)
                     njRotateX(NULL, object->ang[0]);
                 }
                 njCalcPoint(NULL, &object->model->center, &center);
+#endif
                 object_pos = object->pos;
                 model_center = &center.x;
             }
@@ -1527,10 +1963,9 @@ void world_collect_near_players(void)
                 /* @hack spelling: distance, a local for the sum the test
                  * reads once, where the sum in the test would do */
 #ifdef NONMATCHING
-                /* SHC's sum: dy's square by FMUL, then dx's and dz's added by
-                 * FMAC */
-                distance =
-                    __builtin_fmaf(dz, dz, __builtin_fmaf(dx, dx, dy * dy));
+                /* faster: SH4ZAM's squared length in place of the shipped sum
+                 */
+                distance = shz_vec3_magnitude_sqr(shz_vec3_init(dx, dy, dz));
 #else
                 distance = (dx * dx) + (dy * dy) + (dz * dz);
 #endif
@@ -1556,7 +1991,7 @@ void world_collect_near_players(void)
                         goto added_done;
                     }
                     if (world_count >= WORLD_OBJECTS) {
-                        njPopMatrixEx();
+                        WORLD_NEAR_POP();
                         return;
                     }
                     break;
@@ -1565,7 +2000,7 @@ void world_collect_near_players(void)
         }
     }
 added_done:
-    njPopMatrixEx();
+    WORLD_NEAR_POP();
     world_near_land_count = 0;
     near_land = world_near_land;
     /* @hack spelling: world_land_enabled compared with TRUE, where
@@ -1580,6 +2015,13 @@ added_done:
             count = world_land->count;
         }
         for (; count > 0; entry++, count--) {
+#ifdef NONMATCHING
+            /* faster: prefetch two 32-byte land entries ahead while in bounds
+             */
+            if (count > 2) {
+                SHZ_PREFETCH(entry + 2);
+            }
+#endif
             if (!(entry->flags & LAND_COLLIDES)) {
                 continue;
             }
@@ -1604,6 +2046,16 @@ added_done:
                 dx -= *coord++;
                 dy -= *coord++;
                 dz -= *coord;
+#ifdef NONMATCHING
+                /* faster: compare squared distance against (entry->radius +
+                 * radius)^2 to avoid an FSQRT on every land entry */
+                if (entry->flags & WORLD_FLAT) {
+                    dy = 0.0F;
+                }
+                distance = shz_vec3_magnitude_sqr(shz_vec3_init(dx, dy, dz));
+                reach = entry->radius + radius;
+                if (reach > 0.0F && distance < reach * reach) {
+#else
                 /* @hack spelling: each difference squared in place, where
                  * the squares taken in njSqrt's argument would do */
                 dx *= dx;
@@ -1617,6 +2069,7 @@ added_done:
                 distance = njSqrt(dx + dy + dz) - radius;
                 reach = entry->radius;
                 if (distance < reach) {
+#endif
                     *near_land = *entry;
                     near_land++;
                     world_near_land_count++;
@@ -1672,8 +2125,8 @@ void world_add(Sint32 flags, struct task *task, NJS_OBJECT *object)
         y = model->center.y;
         z = model->center.z;
 #ifdef NONMATCHING
-        /* SHC's sum: y's square by FMUL, then x's and z's added by FMAC */
-        distance = __builtin_fmaf(z, z, __builtin_fmaf(x, x, y * y));
+        /* faster: SH4ZAM's squared length in place of the shipped sum */
+        distance = shz_vec3_magnitude_sqr(shz_vec3_init(x, y, z));
 #else
         distance = (x * x) + (y * y) + (z * z);
 #endif
@@ -1788,10 +2241,20 @@ void world_tilt_gravity(Angle ang_x, Angle ang_z)
     Float x;
     Float y;
     Float z;
+#ifdef NONMATCHING
+    /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+    shz_sincos_t tilt_x = shz_sincosu16((uint16_t)-ang_x);
+    shz_sincos_t tilt_z = shz_sincosu16((uint16_t)-ang_z);
+
+    x = -(tilt_x.cos * tilt_z.sin);
+    y = -(tilt_x.cos * tilt_z.cos);
+    z = tilt_x.sin;
+#else
 
     x = -(njCos(-ang_x) * njSin(-ang_z));
     y = -(njCos(-ang_x) * njCos(-ang_z));
     z = njSin(-ang_x);
+#endif
     gravity += 3;
     *--gravity = z;
     *--gravity = y;

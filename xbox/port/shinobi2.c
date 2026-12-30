@@ -38,8 +38,8 @@ void *syCalloc(Uint32 count, Uint32 size)
 }
 
 /* the console's language, which sets the game's text and its voices
- * (src/main.c): English, the port's choice, or the host's HOST_LANGUAGE
- * (port_language, a SYD_CFG_ value). the disc holds Japanese, English,
+ * (src/main.c): English, or what the host sets, the Xbox dashboard's or
+ * HOST_LANGUAGE (port_language, a SYD_CFG_ value). the disc holds Japanese, English,
  * German, French and Spanish text; Japanese takes the Japanese voices, and
  * every other the English ones */
 volatile Sint32 port_language = SYD_CFG_ENGLISH;

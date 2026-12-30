@@ -3,6 +3,20 @@
 #include <ninja.h>
 #include <sg_xpt.h>
 
+#ifdef NONMATCHING
+/* faster: wrap key indices in [0, nb) without software integer division
+ * (__udivsi3_i4i) */
+static inline Uint32 key_next(Uint32 index, Uint32 nb)
+{
+    return (index + 1U < nb) ? (index + 1U) : 0U;
+}
+
+static inline Uint32 key_prev(Uint32 index, Uint32 nb)
+{
+    return (index > 0U) ? (index - 1U) : (nb - 1U);
+}
+#endif
+
 /* the camera motions' interpolations. each reads its keys as nj_motion.h's
  * interpolations do, but at _nj_cmotion_data_info_.frame. linear_angle and
  * linear_vector take the straight line from key index to the next.
@@ -10,6 +24,17 @@
  * the key before index, key index, the next key and the one after */
 static void linear_angle(NJS_MKEY_A1 *keys, Uint32 index, Uint32 nb, Angle *out)
 {
+#ifdef NONMATCHING
+    /* faster: avoid % nb software division, span[2] stack init, and redundant
+     * FSRRA when span <= 0; blend via SH4ZAM */
+    NJS_MKEY_A1 *key = &keys[index];
+    NJS_MKEY_A1 *next = &keys[key_next(index, nb)];
+    Sint32 span = (Sint32)(next->keyframe - key->keyframe);
+    Float dt = _nj_cmotion_data_info_.frame - (Float)key->keyframe;
+    Float t = (span > 0) ? shz_divf_fsrra(dt, (Float)span) : dt;
+
+    *out = (Angle)shz_lerpf((Float)key->key, (Float)next->key, t);
+#else
     Float span[2] = {1.0F, 1.0F};
     NJS_MKEY_A1 *key = &keys[index];
     NJS_MKEY_A1 *next = &keys[(index + 1) % nb];
@@ -22,17 +47,24 @@ static void linear_angle(NJS_MKEY_A1 *keys, Uint32 index, Uint32 nb, Angle *out)
     t = (_nj_cmotion_data_info_.frame - (Float)key->keyframe) /
         span[(Sint32)(next->keyframe - key->keyframe) > 0];
     s = 1.0F - t;
-#ifdef NONMATCHING
-    /* SHC rounds next->key * t on its own, by FMUL. it then fuses
-     * key->key * s into the sum by FMAC, which rounds once */
-    *out = (Angle)__builtin_fmaf((Float)key->key, s, (Float)next->key * t);
-#else
     *out = (Angle)(((Float)key->key * s) + ((Float)next->key * t));
 #endif
 }
 
 static void linear_vector(NJS_MKEY_F *keys, Uint32 index, Uint32 nb, Float *out)
 {
+#ifdef NONMATCHING
+    /* faster: avoid % nb software division, span[2] stack init, and redundant
+     * FSRRA when span <= 0; blend via SH4ZAM */
+    NJS_MKEY_F *key = &keys[index];
+    NJS_MKEY_F *next = &keys[key_next(index, nb)];
+    Sint32 span = (Sint32)(next->keyframe - key->keyframe);
+    Float dt = _nj_cmotion_data_info_.frame - (Float)key->keyframe;
+    Float t = (span > 0) ? shz_divf_fsrra(dt, (Float)span) : dt;
+
+    shz_vec3_deref(out) =
+        shz_vec3_lerp(shz_vec3_deref(key->key), shz_vec3_deref(next->key), t);
+#else
     Float span[2] = {1.0F, 1.0F};
     NJS_MKEY_F *key = &keys[index];
     NJS_MKEY_F *next = &keys[(index + 1) % nb];
@@ -45,12 +77,6 @@ static void linear_vector(NJS_MKEY_F *keys, Uint32 index, Uint32 nb, Float *out)
     t = (_nj_cmotion_data_info_.frame - (Float)key->keyframe) /
         span[(Sint32)(next->keyframe - key->keyframe) > 0];
     s = 1.0F - t;
-#ifdef NONMATCHING
-    /* fused as linear_angle's sum is */
-    out[0] = __builtin_fmaf(key->key[0], s, next->key[0] * t);
-    out[1] = __builtin_fmaf(key->key[1], s, next->key[1] * t);
-    out[2] = __builtin_fmaf(key->key[2], s, next->key[2] * t);
-#else
     out[0] = (key->key[0] * s) + (next->key[0] * t);
     out[1] = (key->key[1] * s) + (next->key[1] * t);
     out[2] = (key->key[2] * s) + (next->key[2] * t);
@@ -60,6 +86,31 @@ static void linear_vector(NJS_MKEY_F *keys, Uint32 index, Uint32 nb, Float *out)
 static void overhauser_vector(NJS_MKEY_F *keys, Uint32 index, Uint32 nb,
                               Float *out)
 {
+#ifdef NONMATCHING
+    /* faster: avoid 3x % nb software division, span[2] stack init, and
+     * redundant FSRRA when span <= 0; weigh keys with SH4ZAM dot products */
+    Uint32 next_i = key_next(index, nb);
+    NJS_MKEY_F *before = &keys[key_prev(index, nb)];
+    NJS_MKEY_F *key = &keys[index];
+    NJS_MKEY_F *next = &keys[next_i];
+    NJS_MKEY_F *after = &keys[key_next(next_i, nb)];
+    Sint32 span = (Sint32)(next->keyframe - key->keyframe);
+    Float dt = _nj_cmotion_data_info_.frame - (Float)key->keyframe;
+    Float t = (span > 0) ? shz_divf_fsrra(dt, (Float)span) : dt;
+    Float square = t * t;
+    Float cube = square * t;
+    Float w0 = ((2.0F * square) - t - cube) * 0.5F;
+    Float w1 = (1.5F * cube) - (2.5F * square) + 1.0F;
+    Float w2 = (0.5F * t) - (1.5F * cube) + (2.0F * square);
+    Float w3 = (cube - square) * 0.5F;
+
+    shz_vec3_deref(out) = shz_vec4_dot3(
+        shz_vec4_init(w0, w1, w2, w3),
+        shz_vec4_init(before->key[0], key->key[0], next->key[0], after->key[0]),
+        shz_vec4_init(before->key[1], key->key[1], next->key[1], after->key[1]),
+        shz_vec4_init(before->key[2], key->key[2], next->key[2],
+                      after->key[2]));
+#else
     Float span[2] = {1.0F, 1.0F};
     NJS_MKEY_F *before = &keys[(index + nb - 1) % nb];
     NJS_MKEY_F *key = &keys[index];
@@ -84,23 +135,6 @@ static void overhauser_vector(NJS_MKEY_F *keys, Uint32 index, Uint32 nb,
     w1 = (1.5F * cube) - (2.5F * square) + 1.0F;
     w2 = (0.5F * t) - (1.5F * cube) + (2.0F * square);
     w3 = (cube - square) * 0.5F;
-#ifdef NONMATCHING
-    /* SHC rounds w1's product with key's on its own, by FMUL. it then adds
-     * w0's, w2's and w3's products to it in that order. each goes by an FMAC,
-     * which rounds once */
-    out[0] = __builtin_fmaf(
-        w3, after->key[0],
-        __builtin_fmaf(w2, next->key[0],
-                       __builtin_fmaf(w0, before->key[0], w1 * key->key[0])));
-    out[1] = __builtin_fmaf(
-        w3, after->key[1],
-        __builtin_fmaf(w2, next->key[1],
-                       __builtin_fmaf(w0, before->key[1], w1 * key->key[1])));
-    out[2] = __builtin_fmaf(
-        w3, after->key[2],
-        __builtin_fmaf(w2, next->key[2],
-                       __builtin_fmaf(w0, before->key[2], w1 * key->key[2])));
-#else
     out[0] = (w0 * before->key[0]) + (w1 * key->key[0]) + (w2 * next->key[0]) +
              (w3 * after->key[0]);
     out[1] = (w0 * before->key[1]) + (w1 * key->key[1]) + (w2 * next->key[1]) +

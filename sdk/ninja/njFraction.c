@@ -6,10 +6,19 @@
 Float FracInt;
 /* NOLINTEND(misc-use-internal-linkage) */
 
-/* clang-format off */
 #ifdef DREAMCAST
 #include <ninja.h>
 
+#ifdef NONMATCHING
+/* Call the same split directly and preserve both signs of zero. */
+#include <mathf.h>
+
+Float njFraction(Float n)
+{
+    return modff(n, &FracInt);
+}
+#else
+/* clang-format off */
 /* @asm open: SHC's dead RTS follows a tail jump, not the body's own return */
 #pragma inline_asm(njFraction)
 Float njFraction(Float n)
@@ -20,5 +29,6 @@ Float njFraction(Float n)
         JMP         @R0
         NOP
 }
-#endif
 /* clang-format on */
+#endif
+#endif

@@ -13,6 +13,11 @@
 #include "draw/chunk.h"
 #include "draw/color.h"
 #include "effect/particle.h"
+#ifdef NONMATCHING
+/* present_first, by which this side's draws leave CAR_UNSEEN and a wreck's
+ * count of draws out of view alone in a split frame's first picture */
+#include "engine/dc/port.h"
+#endif
 #include "hud/hud.h"
 #include "object/set.h"
 #include "player/player.h"
@@ -1171,10 +1176,26 @@ static void parked_car_draw(struct task *task)
         z = pos.z;
         radius = kind->wreck_object->model->r + VIEW_MARGIN;
         if (z < -radius || z > VIEW_FAR) {
+#ifdef NONMATCHING
+            /* the step reads CAR_UNSEEN, so a split frame's first picture
+             * leaves it as the last frame's picture left it
+             * (engine/dc/port.h) */
+            if (!present_first) {
+                work->submode |= CAR_UNSEEN;
+            }
+#else
             work->submode |= CAR_UNSEEN;
+#endif
             return;
         }
+#ifdef NONMATCHING
+        /* as above, the first picture leaves CAR_UNSEEN */
+        if (!present_first) {
+            work->submode &= ~CAR_UNSEEN;
+        }
+#else
         work->submode &= ~CAR_UNSEEN;
+#endif
         /* @hack spelling: near set in an if and an else, where the comparison
          * assigned would do */
         if (njScalor2(&pos) < radius * radius) {
@@ -1535,6 +1556,18 @@ static struct task *parked_car_wreck_create(
                    life || kind->flags & CAR_WRECK_OBJECT
                        ? COLLISION_OBJECT
                        : COLLISION_OBJECT_MUTUAL);
+    /* @bug memory: goes on where collision_init fails, which leaves the work's
+     * collision null. parked_car_place_shapes then reads the record's count
+     * through null. the calls of the two are at 0x1c38 and 0x1c42 of the
+     * object's code, and the read at 0x4c8 */
+#ifdef NONMATCHING
+    /* this side repairs the tag above: where collision_init fails, the call
+     * destroys the wreck and returns null */
+    if (work->collision == NULL) {
+        task_destroy(task);
+        return NULL;
+    }
+#endif
     parked_car_place_shapes(task, TRUE, kind);
     if (life) {
         LIFE(task) = life;
@@ -2091,17 +2124,40 @@ static void parked_car_wreck_draw(struct task *task)
         if (!sphere_in_front(&work->pos, object->model->r + WRECK_VIEW_MARGIN,
                              &depth) ||
             depth > WRECK_VIEW_FAR) {
+#ifdef NONMATCHING
+            /* the step reads the count, so a split frame's first picture
+             * leaves it as the last frame's picture left it
+             * (engine/dc/port.h) */
+            if (!present_first) {
+                WRECK(task)->unseen++;
+            }
+#else
             WRECK(task)->unseen++;
+#endif
             return;
         }
     } else if (!sphere_in_front(&work->pos,
                                 object->model->r + WRECK_VIEW_MARGIN, &depth) ||
                depth > LIFE_VIEW_FAR ||
                (depth < LIFE_VIEW_NEAR && work->timer)) {
+#ifdef NONMATCHING
+        /* as above, the first picture leaves the count */
+        if (!present_first) {
+            WRECK(task)->unseen++;
+        }
+#else
         WRECK(task)->unseen++;
+#endif
         return;
     }
+#ifdef NONMATCHING
+    /* as above, the first picture leaves the count */
+    if (!present_first) {
+        WRECK(task)->unseen = 0;
+    }
+#else
     WRECK(task)->unseen = 0;
+#endif
     kind = WRECK_KIND(task);
     if (work->timer) {
         if (work->timer < work->submode) {

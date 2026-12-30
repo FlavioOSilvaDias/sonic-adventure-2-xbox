@@ -70,6 +70,9 @@ PCFLAGS = $(PC_TARGET) $(PC_ZEROS_IN_DATA) $(PC_AS_SHC) $(PC_LAYOUT) $(PC_WARNIN
 # the SH-4's crash screen and hang watch, whose handlers and frame buffer
 # the port's hosts take the place of
 PC_DC_LEFT := engine/dc/crash.c engine/dc/crash_report.c engine/dc/crash_watch.c
+# and SH4ZAM's own: its splash, and the turns that only the sides
+# tools/xbox_sides.py leaves out call
+PC_DC_LEFT += engine/dc/sh4zam_splash.c engine/dc/turn.c
 
 # PC_SH2C is the Ninja sources whose shipped bodies have no C side the port
 # compiles: the Chunk drawers, Direct, the 3D polygons and textures, the

@@ -582,9 +582,16 @@ static void bigfoot_jets(struct task *task, NJS_VECTOR *scale)
     Angle *pitch;
 
     njPushMatrix(&_nj_unit_matrix_);
+#ifdef NONMATCHING
+    /* faster: SH4ZAM's fused YZX rotation initialization replaces three single
+     * turns on the unit matrix (test_zam.TurnedUnitMatrices) */
+    shz_xmtrx_init_rotation_yzx_u16((Uint16)work->ang.y, (Uint16)work->ang.z,
+                                    (Uint16)work->ang.x);
+#else
     njRotateY(NULL, work->ang.y);
     njRotateZ(NULL, work->ang.z);
     njRotateX(NULL, work->ang.x);
+#endif
     /* @hack spelling: the pitches walked by a pointer, where pitches[i]
      * would do */
     for (i = 0, pitch = pitches; i < JETS; i++) {
@@ -1066,14 +1073,34 @@ static void bigfoot_charge(struct task *task)
             angle.z += MECH_BOSS_TURRET_TILT;
             node_aim_set(parts->turret_aim, &angle);
         }
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * 0.1F;
+            mover->acc.z += sincos.cos * 0.1F;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * 0.1F;
         mover->acc.z += njCos(work->ang.y) * 0.1F;
+#endif
         mover->spd.x *= 0.94F;
         mover->spd.z *= 0.94F;
         bigfoot_steer(task, 0.07F);
     } else {
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * 0.1F;
+            mover->acc.z += sincos.cos * 0.1F;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * 0.1F;
         mover->acc.z += njCos(work->ang.y) * 0.1F;
+#endif
         mover->spd.x *= 0.96F;
         mover->spd.z *= 0.96F;
         bigfoot_steer(task, 0.081F);
@@ -1147,8 +1174,18 @@ static void bigfoot_come_round(struct task *task)
         }
         break;
     }
+#ifdef NONMATCHING
+    /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+    {
+        shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+        mover->acc.x += sincos.sin * 0.09F;
+        mover->acc.z += sincos.cos * 0.09F;
+    }
+#else
     mover->acc.x += njSin(work->ang.y) * 0.09F;
     mover->acc.z += njCos(work->ang.y) * 0.09F;
+#endif
     mover->spd.x *= 0.92F;
     mover->spd.z *= 0.92F;
     bigfoot_steer(task, 0.081F);
@@ -1178,8 +1215,18 @@ static void bigfoot_touch_down(struct task *task)
         work->flags &= ~BIGFOOT_PITCHED;
         ++work->submode;
     case 1:
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * 0.1F;
+            mover->acc.z += sincos.cos * 0.1F;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * 0.1F;
         mover->acc.z += njCos(work->ang.y) * 0.1F;
+#endif
         mover->spd.x *= 0.93F;
         mover->spd.z *= 0.93F;
         bigfoot_steer(task, 0.07F);
@@ -1195,8 +1242,18 @@ static void bigfoot_touch_down(struct task *task)
         }
         break;
     case 2:
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * 0.07F;
+            mover->acc.z += sincos.cos * 0.07F;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * 0.07F;
         mover->acc.z += njCos(work->ang.y) * 0.07F;
+#endif
         mover->spd.x *= 0.96F;
         mover->spd.z *= 0.96F;
         mover->sway_x += SWAY_X_STEP;
@@ -1717,6 +1774,11 @@ static void bigfoot_down(struct task *task)
 
             njPushMatrix(&_nj_unit_matrix_);
             njRotateY(NULL, work->ang.y + QUARTER_TURN);
+#ifdef NONMATCHING
+            /* GCC can't see that every path sets off. the switch's index,
+             * rand() * (5.0F * RAND_SCALE), is 0 to 4 */
+            off.x = off.y = off.z = 0.0F;
+#endif
             switch ((Sint8)(rand() * (5.0F * RAND_SCALE))) {
             case 0:
                 pos = bigfoot_body_pos;
@@ -2104,8 +2166,18 @@ static void bigfoot_hit_in_air(struct task *task)
         }
         break;
     case 3:
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * 0.1F;
+            mover->acc.z += sincos.cos * 0.1F;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * 0.1F;
         mover->acc.z += njCos(work->ang.y) * 0.1F;
+#endif
         mover->spd.x *= 0.94F;
         mover->spd.z *= 0.94F;
         bigfoot_steer(task, 0.081F);
@@ -2125,8 +2197,18 @@ static void bigfoot_hit_in_air(struct task *task)
         }
         break;
     case 4:
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * acceleration_step;
+            mover->acc.z += sincos.cos * acceleration_step;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * acceleration_step;
         mover->acc.z += njCos(work->ang.y) * acceleration_step;
+#endif
         mover->spd.x *= 0.92F;
         mover->spd.z *= 0.92F;
         bigfoot_jets(task, NULL);
@@ -2142,8 +2224,18 @@ static void bigfoot_hit_in_air(struct task *task)
         }
         break;
     case 5:
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * acceleration_step;
+            mover->acc.z += sincos.cos * acceleration_step;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * acceleration_step;
         mover->acc.z += njCos(work->ang.y) * acceleration_step;
+#endif
         mover->spd.x *= 0.92F;
         mover->spd.z *= 0.92F;
         bigfoot_jets(task, NULL);

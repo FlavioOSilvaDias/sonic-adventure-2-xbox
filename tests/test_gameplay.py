@@ -38,12 +38,13 @@ class ParticleMaterial(unittest.TestCase):
             exe = Path(directory) / 'particle-material'
             compile_host(exe, '-std=c89', '-O2', '-I.', '-Itests/textures', '-I', Path(directory) / 'src',
                          '-include', 'config/intrinsics.h', '-Isrc', 'src/effect/particle.c',
-                         'tests/gameplay/particle_material.c', 'src/system/texture.c')
+                         'tests/gameplay/particle_material.c', 'src/system/texture.c', '-lm')
             subprocess.run([exe], check=True)
 
 
 class PlayerRepairs(unittest.TestCase):
-    """Run the players' non-matching sides that repair a memory or an uninitialized tag."""
+    """Run the players' non-matching sides that repair a memory or an uninitialized tag, or that keep a split frame's
+    first picture from what a step reads."""
 
     def run_harness(self, harness, path, names, prefixes, *flags, more=()):
         with tempfile.TemporaryDirectory() as directory:
@@ -60,13 +61,33 @@ class PlayerRepairs(unittest.TestCase):
         self.run_harness('earthquake.c', 'src/player/knuckles.c', ('struct earthquake', 'hunter_earthquake_end'),
                          ('#define EARTHQUAKE_', '#define SOUND_EARTHQUAKE '))
 
+    def test_flute_keeps_its_node_through_a_first_picture(self):
+        self.run_harness('flute.c', 'src/player/action.c', ('struct flute', 'flute_locate'), ())
+
     def test_volley_at_an_empty_slot(self):
-        self.run_harness('volley.c', 'src/player/walker_weapons.c', ('struct homing', 'volley_step'),
+        self.run_harness('volley.c', 'src/player/walker_weapons.c', ('struct homing', 'volley_draw', 'volley_step'),
                          ('#define HOMING_', '#define VOLLEY_', '#define BEHIND_NUDGE '))
 
     def test_ricochet_at_an_empty_slot(self):
         self.run_harness('ricochet.c', 'src/player/walker_weapons.c', ('struct ricochet', 'ricochet_draw'),
                          ('#define RICOCHET_',))
+
+    def test_first_touch_wins_an_offer_tie(self):
+        self.run_harness('offer.c', 'src/player/player.c',
+                         ('task_action_flags', 'nearest_touched_within', 'player_offer_flags', 'player_action_flags'),
+                         ('#define PLAYER_CHARACTER_8 ', '#define OFFER_RANGE ', '#define TOUCHED_FAR '),
+                         '-ffp-contract=off',
+                         more=[('turn.inc', 'src/system/util.c', ('angle_distance',), ())])
+
+    def test_push_with_an_offer_a_side_contact_or_neither(self):
+        self.run_harness('push.c', 'src/player/player.c',
+                         ('player_dir_from_offer', 'player_push_direction', 'player_face_offer',
+                          'player_stick_into_offer', 'player_move_into_offer', 'player_accel_push'),
+                         ('#define TURN_',), '-ftrivial-auto-var-init=pattern', '-fsanitize=float-cast-overflow',
+                         '-fno-sanitize-recover=all',
+                         more=[('contact.inc', 'src/collision/collision.c', ('collision_get_normal',), ()),
+                               ('turn.inc', 'src/system/util.c', ('angle_distance',), ()),
+                               ('start.inc', 'src/player/action.c', ('player_start_push',), ())])
 
     def test_wall_slide_normal_takes_the_y_a_mech_s_step_left(self):
         # each local without an initializer starts as a pattern, so a y no path sets is no zero
@@ -78,12 +99,27 @@ class PlayerRepairs(unittest.TestCase):
                                 ('#define STRIKE_PLAYER_REACH ', '#define STRIKE_TARGET_REACH ', '#define STRIKE_NEAR ',
                                  '#define TARGET_LISTS ', '#define LOCKON_'))])
 
+    def test_blend_reads_the_counts_of_three_lists(self):
+        self.run_harness('blend_counts.c', 'src/player/player.c', ('player_anim_make_blend',),
+                         ('#define BLEND_NODES ', '#define MOTION_SCALES '),
+                         more=[('util.inc', 'src/system/util.c', ('angle_difference', 'angle_unwrap'), ())])
+
     def test_collide_normal_takes_the_y_the_call_before_left(self):
+        # the run ends with a slide after a bump, and a pusher whose own touch names a shape past its shapes
         self.run_harness('collide_normal.c', 'src/player/player.c',
                          ('player_apply_accel', 'player_apply_push', 'player_collide'),
                          ('#define CREEP_', '#define WATER_BRAKE_', '#define PUSH_SLOW_SPEED ',
                           '#define PUSH_STOP_SPEED ', '#define CRASH_ANY_SPEED ', '#define CRASH_HEAD_ON ',
                           '#define STOP_RUN_TURN ', '#define SIDE_PUSHED ', '#define POINTER_AS_FLOAT '),
+                         '-ftrivial-auto-var-init=pattern')
+
+    def test_face_along_an_axis_divides_by_no_zero(self):
+        self.run_harness('face_along.c', 'src/player/player.c', ('player_face_along',), (),
+                         '-fsanitize=float-divide-by-zero,float-cast-overflow', '-fno-sanitize-recover=all')
+
+    def test_climb_normal_lies_level(self):
+        # each local without an initializer starts as a pattern, so a y no path sets is no zero
+        self.run_harness('climb_normal.c', 'src/player/player.c', ('player_collide_climb',), ('#define CLIMB_',),
                          '-ftrivial-auto-var-init=pattern')
 
 

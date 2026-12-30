@@ -11,6 +11,11 @@
 #include "collision/collision.h"
 #include "draw/light.h"
 #include "enemy/enemy.h"
+#ifdef NONMATCHING
+/* present_first, by which this side's motion callback leaves the joints and
+ * the muzzles alone in a split frame's first picture */
+#include "engine/dc/port.h"
+#endif
 #include "hud/hud.h"
 #include "object/set.h"
 #include "player/player.h"
@@ -29,6 +34,12 @@
 #include "system/texture.h"
 #include "system/util.h"
 #include "vmu/vibration.h"
+#ifdef NONMATCHING
+/* zam_vec3_place_y, by which this side places a point. its positions and
+ * offsets lie far below 10^38, so it comes near the shipped floats, as turn.h
+ * says */
+#include "engine/dc/turn.h"
+#endif
 
 /* an E CHAOS's work->mode */
 enum chaos_mode {
@@ -1492,11 +1503,16 @@ static void chaos_bob(struct task_work *work, struct enemy_work *enemy)
  * world's */
 static void chaos_point_to_world(struct task_work *work, NJS_POINT3 *point)
 {
+#ifdef NONMATCHING
+    /* the kernel turns by SH4ZAM in place of the matrix calls below */
+    zam_vec3_place_y(&work->pos.x, work->ang.y, &point->x, &point->x);
+#else
     njPushMatrix(&_nj_unit_matrix_);
     njTranslateEx(&work->pos);
     njRotateY(NULL, work->ang.y);
     njCalcPoint(NULL, point, point);
     njPopMatrixEx();
+#endif
 }
 
 /* turn dir, a shot's velocity along x, to aim from pos at the nearest
@@ -2138,7 +2154,16 @@ void chaos_record_nodes(NJS_CNK_OBJECT *object)
     node = drawn_state->nodes_a;
     for (i = 0; i < ARM_JOINTS; i++) {
         if (object == node) {
+#ifdef NONMATCHING
+            /* steps read the joints and the muzzles, so a split frame's
+             * first picture leaves them as the last frame's picture left
+             * them (engine/dc/port.h) */
+            if (!present_first) {
+                njCalcPoint(&draw_inverse, &point, &drawn_state->joint_a[i]);
+            }
+#else
             njCalcPoint(&draw_inverse, &point, &drawn_state->joint_a[i]);
+#endif
             return;
         }
         node = node->child;
@@ -2146,7 +2171,14 @@ void chaos_record_nodes(NJS_CNK_OBJECT *object)
     node = drawn_state->nodes_b;
     for (i = 0; i < ARM_JOINTS; i++) {
         if (object == node) {
+#ifdef NONMATCHING
+            /* as above, the first picture leaves the joints */
+            if (!present_first) {
+                njCalcPoint(&draw_inverse, &point, &drawn_state->joint_b[i]);
+            }
+#else
             njCalcPoint(&draw_inverse, &point, &drawn_state->joint_b[i]);
+#endif
             return;
         }
         node = node->child;
@@ -2158,12 +2190,27 @@ void chaos_record_nodes(NJS_CNK_OBJECT *object)
         point.y = 0.0F;
         point.z = -MUZZLE_Z;
         njCalcPoint(NULL, &point, &point);
+#ifdef NONMATCHING
+        /* as above, the first picture leaves the muzzles. muzzle_matrix,
+         * which only the flashes' draw reads, takes each picture's */
+        if (!present_first) {
+            njCalcPoint(&draw_inverse, &point, &drawn_state->muzzle_a);
+        }
+#else
         njCalcPoint(&draw_inverse, &point, &drawn_state->muzzle_a);
+#endif
         point.x = MUZZLE_X;
         point.y = 0.0F;
         point.z = MUZZLE_Z;
         njCalcPoint(NULL, &point, &point);
+#ifdef NONMATCHING
+        /* as above, the first picture leaves the muzzles */
+        if (!present_first) {
+            njCalcPoint(&draw_inverse, &point, &drawn_state->muzzle_b);
+        }
+#else
         njCalcPoint(&draw_inverse, &point, &drawn_state->muzzle_b);
+#endif
     }
 }
 /* NOLINTEND(misc-use-internal-linkage) */
@@ -2759,12 +2806,30 @@ static void piece_draw(struct task *task)
 {
     struct piece *piece = task->extra.p;
 
+    /* @bug memory: a burst piece, which piece_flash_step leaves without a
+     * draw, neither pushes nor pops. while the first child has burst, the
+     * test at 0x4072 of the object's code passes no piece, and no piece
+     * pushes at 0x408c. each piece's matrix_load_parent, JSR @R3 at 0x40fa,
+     * then reads the matrix below the current one, which below a camera's
+     * one matrix lies outside the stack, and the last child's pop, JMP @R3
+     * at 0x4116, fails there and leaves that matrix to the draws after it.
+     * while the last child has burst, the test at 0x4104 passes no piece,
+     * and the push is never popped */
+#ifdef NONMATCHING
+    /* this side repairs the tag above: each piece sets the draw up and
+     * pushes its own matrix */
+    light_apply(LIGHT_EFFECT);
+    njSetTexture(&chaos_texlist);
+    njSetDirectClip();
+    njPushMatrixEx();
+#else
     if (task->parent->child == task) {
         light_apply(LIGHT_EFFECT);
         njSetTexture(&chaos_texlist);
         njSetDirectClip();
         njPushMatrixEx();
     }
+#endif
     njTranslateEx((NJS_VECTOR *)piece->object.pos);
     njRotateY(NULL, piece->object.ang[1]);
     njRotateX(NULL, piece->object.ang[0]);
@@ -2785,6 +2850,12 @@ static void piece_draw(struct task *task)
 
         njDirectDrawObject((NJS_DIRECT_HEAD *)build);
     }
+#ifdef NONMATCHING
+    /* as above, each piece pops its own matrix, and then gives the light
+     * back */
+    njPopMatrixEx();
+    light_apply(light_after_draw);
+#else
     matrix_load_parent();
     if (task->parent->child->prev == task) {
         light_apply(light_after_draw);
@@ -2792,6 +2863,7 @@ static void piece_draw(struct task *task)
     } else if (PIECE_LIT(task->work)) {
         light_apply(LIGHT_EFFECT);
     }
+#endif
 }
 
 static void piece_crawl_step(struct task *task);
@@ -2806,12 +2878,24 @@ static void piece_draw_red(struct task *task)
      * address passed in place would do */
     NJS_DIRECT_HEAD *build;
 
+    /* @bug memory: as piece_draw's, a burst piece neither pushes nor pops.
+     * the first child's test is at 0x41b2 of the object's code and its push
+     * at 0x41cc, matrix_load_parent's JSR @R2 at 0x425c, and the last
+     * child's test at 0x4266 and its pop, JMP @R3, at 0x427a */
+#ifdef NONMATCHING
+    /* this side repairs the tag above as piece_draw's does */
+    light_apply(LIGHT_EFFECT);
+    njSetTexture(&chaos_texlist);
+    njSetDirectClip();
+    njPushMatrixEx();
+#else
     if (task->parent->child == task) {
         light_apply(LIGHT_EFFECT);
         njSetTexture(&chaos_texlist);
         njSetDirectClip();
         njPushMatrixEx();
     }
+#endif
     if (PIECE_LIT(task->work)) {
         njCnkSetSimpleLightIntensity(1.0F, 1.0F);
         njCnkSetSimpleLightColor(LIT_RED, LIT_GREEN, LIT_BLUE);
@@ -2844,6 +2928,12 @@ static void piece_draw_red(struct task *task)
                                 (piece_builds->force.l * (piece->frame >> 1)));
         njDirectDrawObject(build);
     }
+#ifdef NONMATCHING
+    /* as above, each piece pops its own matrix, and then gives the light
+     * back */
+    njPopMatrixEx();
+    light_apply(light_after_draw);
+#else
     matrix_load_parent();
     if (task->parent->child->prev == task) {
         light_apply(light_after_draw);
@@ -2851,6 +2941,7 @@ static void piece_draw_red(struct task *task)
     } else if (PIECE_LIT(task->work)) {
         light_apply(LIGHT_EFFECT);
     }
+#endif
 }
 
 /* the step of a piece falling from where it was shed. it lands as
@@ -3380,12 +3471,18 @@ static void path_chaos_move(struct task *task, struct task_work *work,
         }
         /* the path's point at DISTANCE, in the world. the path starts at
          * home, turned about y by PATH_TURN */
+#ifdef NONMATCHING
+        /* the kernel turns by SH4ZAM in place of the matrix calls below */
+        zam_vec3_place_y(&enemy->home.x, PATH_TURN(enemy), &sample.pos.x,
+                         &work->pos.x);
+#else
         njPushMatrixEx();
         njUnitMatrix(NULL);
         njTranslateEx(&enemy->home);
         njRotateY(NULL, PATH_TURN(enemy));
         njCalcPoint(NULL, &sample.pos, &work->pos);
         njPopMatrixEx();
+#endif
         bob_sin = njSin(PATH_BOB_PHASE(enemy));
         PATH_BOB_PHASE(enemy) += PATH_BOB_TURN;
         work->pos.y += bob_sin * PATH_BOB_RIDE;
@@ -3397,10 +3494,18 @@ static void path_chaos_move(struct task *task, struct task_work *work,
         dir.y = 1.0F;
         dir.z = 0.0F;
         njPushMatrixEx();
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's fused YZX rotation initialization replaces the unit
+         * load and three single turns (test_zam.TurnedUnitMatrices) */
+        shz_xmtrx_init_rotation_yzx_u16((Uint16)PATH_TURN(enemy),
+                                        (Uint16)sample.ang_z,
+                                        (Uint16)sample.ang_x);
+#else
         njUnitMatrix(NULL);
         njRotateY(NULL, PATH_TURN(enemy));
         njRotateZ(NULL, sample.ang_z);
         njRotateX(NULL, sample.ang_x);
+#endif
         njCalcVector(NULL, &dir, &dir);
         if (PATH_INDEX(enemy) == LEVEL_PATH) {
             work->ang.x = 0;

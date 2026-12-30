@@ -134,7 +134,7 @@ def script(name, base, code):
 {port}  . = {base:#x};
   .head : {{ KEEP(*(.head)) }}
   .rodata : {{ *(.rodata .rodata.*) }}
-  .data : {{ *(.data .data.*) *(DSG*) }}
+  .data : {{ *(.data .data.*) *(.resident.*) *(DSG*) }}
   .bss (NOLOAD) : {{ *(EXCLUDE_FILE(*chao-bank-objects.o) .bss .bss.* COMMON) }}
   _end = .;
   end = .;

@@ -150,7 +150,8 @@ Reader reads as a name. It also fails on a name, a constant, a string or a
 expression comes before any of them.
 """
 
-from csource import ASSIGNMENTS, GNU, KEYWORDS, PRIMARY, SIZES
+from csource import GNU, KEYWORDS
+from float_syntax import ASSIGNMENTS, PRIMARY, SIZES
 from float_divide import divided, reciprocal
 from float_expr import Reader
 from float_scope import BUILTINS, FLOATING, INT, TYPES, category, shown

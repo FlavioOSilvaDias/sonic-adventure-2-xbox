@@ -32,7 +32,7 @@ dc_sincos_t dc_fsca(uint32_t angle)
 }
 
 /* the C library's fused multiply-add, which the non-matching side calls
- * for an FMAC (PORTS.md#the-float-pass): the SH-4's, as sh4.h models it */
+ * for an FMAC (XBOX.md#how-the-port-is-made): the SH-4's, as sh4.h models it */
 float fmaf(float a, float b, float c)
 {
     return sh4_fmac(a, b, c);

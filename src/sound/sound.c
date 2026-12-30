@@ -9,6 +9,11 @@
 #ifdef NONMATCHING
 /* port_stop, by which this side stops the game where the driver won't start */
 #include "engine/dc/crash.h"
+#ifdef AICAFLOW_SOUND
+/* the SDK's sound calls, which AICAflow's stand-ins take in dc.mk's AICAFLOW
+ * builds */
+#include "engine/dc/aicaflow/aicaflow_sound.h"
+#endif
 #endif
 
 #include "camera/camera.h"
@@ -637,9 +642,10 @@ static SDE_ERR transfer_sound_file(const void *data, Sint32 size,
  * library's error */
 static void start_sound_driver(void)
 {
+    SDE_ERR error;
+#ifndef AICAFLOW_SOUND
     Sint32 size = loader_read_file_checked(DRIVER_FILE, WORK_AREA,
                                            WORK_AREA_END - WORK_AREA);
-    SDE_ERR error;
 
     if (size < 0) {
         loader_stop(DRIVER_FILE);
@@ -647,6 +653,7 @@ static void start_sound_driver(void)
     if (size == 0) {
         port_stop("EMPTY", DRIVER_FILE, 0);
     }
+#endif
     sound_work = syCalloc(1, sizeof(struct sound_work));
     if (sound_work == NULL) {
         port_stop("HEAP", DRIVER_FILE, 0);
@@ -656,12 +663,40 @@ static void start_sound_driver(void)
         error = sdMemBlkSetTransferMode(SDE_MEMBLK_TRANSFER_MODE_DMA);
     }
     if (error == SDE_ERR_NOTHING) {
+#ifdef AICAFLOW_SOUND
+        /* sdLibInit already started the embedded firmware. */
+        error = sdDrvInit(NULL);
+#else
         error = transfer_sound_file(WORK_AREA, size, SDE_DATA_TYPE_DRV, 0);
+#endif
     }
     if (error != SDE_ERR_NOTHING) {
         port_stop("SOUND DRIVER", DRIVER_FILE, (Uint32)error);
     }
 }
+#endif
+
+#ifdef NONMATCHING
+#ifdef AICAFLOW_SOUND
+/* Movie blanks can interrupt a driver call. Only the foreground owns the
+ * voices. Each side writes just its own count. */
+static volatile Uint32 movie_blanks;
+static Uint32 movie_updates;
+
+void afx_movie_blank(void)
+{
+    movie_blanks++;
+}
+
+void afx_movie_drain(void)
+{
+    Uint32 through = movie_blanks;
+    while (movie_updates != through) {
+        movie_updates++;
+        sound_update();
+    }
+}
+#endif
 #endif
 
 static void sound_driver_init(void)
@@ -726,6 +761,33 @@ int sound_fx_on(void)
     return 0;
 }
 
+#ifdef NONMATCHING
+#ifdef AICAFORGE_NOTES
+/* the flow file beside the sound file name, with .sqf in place of its
+ * extension, which make dc-disc converts from its sequences with AICAFORGE
+ * (config/images.mk): the AICAflow layer uploads the flows that play their
+ * notes (sequences.h). a disc without one plays only the sequences'
+ * controls */
+static void sequence_flows_load(const char *name)
+{
+    static const char extension[] = ".sqf";
+    char flows[32];
+    const char *dot = strchr(name, '.');
+    size_t stem = dot != NULL ? (size_t)(dot - name) : strlen(name);
+    Sint32 size;
+
+    if (stem + sizeof(extension) > sizeof(flows)) {
+        return;
+    }
+    memcpy(flows, name, stem);
+    memcpy(flows + stem, extension, sizeof(extension));
+    size =
+        loader_read_file_checked(flows, WORK_AREA, WORK_AREA_END - WORK_AREA);
+    (void)aicaflow_sound_flows(WORK_AREA, size);
+}
+#endif
+#endif
+
 int sound_load_file(const char *name)
 {
     Sint32 size = loader_read_prs_or_file(name);
@@ -741,6 +803,9 @@ int sound_load_file(const char *name)
         SDE_ERR_NOTHING) {
         return -1;
     }
+#ifdef AICAFORGE_NOTES
+    sequence_flows_load(name);
+#endif
     return 0;
 #else
     if (size == 0) {
@@ -1265,6 +1330,12 @@ static void ports_set_up(void)
         elapsed = syTmrGetCount();
         elapsed = syTmrDiffCount(start, elapsed);
         elapsed = syTmrCountToMicro(elapsed);
+#ifdef NONMATCHING
+        /* this side repairs the tag above: it reads the port anew on each
+         * pass, so the wait ends when the port stops, and never runs longer
+         * than RESET_WAIT, as the original's does */
+        sdMidiGetStat(sound_work->ports[CHARACTER_PORT], &stat);
+#endif
     }
     if (stage_current_id() >= STAGE_CART_1 ||
         stage_current_id() == STAGE_GREEN_HILL) {

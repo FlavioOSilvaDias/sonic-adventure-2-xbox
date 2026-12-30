@@ -1,4 +1,5 @@
 #include <ninja.h>
+
 #include <nj_motion.h>
 #include <sg_xpt.h>
 #include <shinobi.h>
@@ -203,17 +204,26 @@ static Float cull_distance(NJS_POINT3 *pos)
 
 static enum event_draw_kind draw_kind(struct event_entity *entity)
 {
+#ifdef NONMATCHING
+#else
     NJS_POINT3 pos;
+#endif
     Float distance;
 
     if (entity->object == NULL) {
         return EVENT_CULLED;
     }
     if (entity->motion != NULL) {
+#ifdef NONMATCHING
+        /* Leave the current motion and root entry for Ninja. Only a
+         * still entity takes the distance test below. */
+        event_motion_position(entity->motion, event_scene_frame, NULL);
+#else
         if (event_motion_position(entity->motion, event_scene_frame, &pos) ==
             FALSE) {
             pos = entity->position;
         }
+#endif
         if (entity->flags & EVENT_SHADOW_VOLUME) {
             return EVENT_MODIFIER_MOTION;
         }
@@ -248,6 +258,30 @@ static void draw_reflections(Sint32 scene)
 {
     Sint32 i;
     draw_control_set(DRAW_CONTROL_SHADOW);
+#ifdef NONMATCHING
+    /* Even a scene without mirrors can change the current motion and
+     * the lights the next scene inherits. Skip the distance test only
+     * for still objects that can neither reflect nor switch lights. */
+    for (i = 0; i < event_scenes[scene].entity_count; i++) {
+        struct event_entity *entity = &ENTITY;
+        Bool reflected = (entity->flags & EVENT_REFLECTED) &&
+                         event_scene_file->mirrors->count;
+        enum event_draw_kind kind;
+
+        if (!reflected && !entity->motion &&
+            !(entity->flags & EVENT_LIGHT_MASK)) {
+            continue;
+        }
+        kind = draw_kind(entity);
+        if (kind == EVENT_MULTI_OBJECT || kind == EVENT_MULTI_MOTION ||
+            kind == EVENT_MULTI_SHAPE) {
+            event_select_lights(entity->flags);
+        }
+        if (reflected && kind != EVENT_CULLED && kind != EVENT_UNFOGGED) {
+            MIRROR(kind);
+        }
+    }
+#else
     event_mirrors_init();
     for (i = 0; i < event_scenes[scene].entity_count; i++) {
         switch (draw_kind(&ENTITY)) {
@@ -282,6 +316,7 @@ static void draw_reflections(Sint32 scene)
             break;
         }
     }
+#endif
     draw_control_clear(DRAW_CONTROL_SHADOW);
 }
 
@@ -789,11 +824,16 @@ static void scene_destroy(struct task *task)
 
 #ifdef NONMATCHING
 /* draw the picture a frame of the event draws after its steps, for
- * present_step */
+ * present_step. scene_draw's set_camera moves cull_origin to the picture's
+ * camera, and scene_step's afterimages cull by it, so it goes back as the
+ * frame's first step left it */
 static void event_draw_step(void)
 {
+    NJS_POINT3 origin = cull_origin;
+
     event_movie_draw();
     task_draw_all();
+    cull_origin = origin;
 }
 
 /* TRUE where Start asks to skip the event, by the test SEGA's PLAY makes
@@ -835,6 +875,9 @@ int event_step(void)
             goto finish;
         }
 #ifdef NONMATCHING
+        /* Every cut shares the global scene's mirror quads. Rewinds
+         * keep them too. Only loading another file replaces them. */
+        event_mirrors_init();
 #else
         select_messages(event_number);
 #endif

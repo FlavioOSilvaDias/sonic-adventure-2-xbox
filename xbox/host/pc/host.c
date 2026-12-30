@@ -1166,7 +1166,7 @@ static unsigned fpu_as_console(void)
         mask = 0xffbfu; /* the default: all but denormals-are-zero */
     }
     __asm__ volatile("stmxcsr %0" : "=m"(csr));
-    /* round to nearest, the second game's FPSCR (PORTS.md#constants-and-the-entry-mode),
+    /* round to nearest, the second game's FPSCR (PORTS.md#the-entry-mode),
      * flush to zero, and denormals as zero where the CPU has it */
     csr &= ~0x6000u;
     csr |= 0x8000u | (0x0040u & mask);

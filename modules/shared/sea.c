@@ -103,6 +103,26 @@ void sea_waves_clear(void)
 }
 #endif
 
+#ifdef NONMATCHING
+static Uint32 sea_color(Uint32 from, Uint32 to, Float frac, Float crest)
+{
+    /* Each channel starts as an exact integer. A zero weight or a zero
+     * difference leaves it there. At full weight take the crest's alpha too. */
+    Uint32 color = from;
+
+    if (frac != 0.0F && from != to) {
+        color = color_blend(from, to, frac);
+    }
+    if (crest == 0.0F) {
+        return color;
+    }
+    if (crest == 1.0F) {
+        return CREST_COLOR;
+    }
+    return color_blend(color, CREST_COLOR, crest);
+}
+#endif
+
 void sea_draw(void)
 {
     Sint32 word;
@@ -141,6 +161,12 @@ void sea_draw(void)
     Float fade;
     Float swing;
     Float sum;
+#ifdef NONMATCHING
+    /* faster: reciprocals of each active wave's life hoisted out of the
+     * per-vertex-per-wave loop */
+    Float inv_life[SEA_WAVES];
+
+#endif
 
     /* @hack redundant: the chunk's first word kept in word, which nothing
      * reads before the next store */
@@ -156,6 +182,14 @@ void sea_draw(void)
      * and row1 = row + 1 would do */
     row1 = row;
     row0 = row1++;
+#ifdef NONMATCHING
+    /* faster: hoist reciprocal of each active wave's positive life out of the
+     * per-vertex-per-wave loop via FSRRA */
+    for (k = 0; k < count; k++) {
+        inv_life[k] =
+            waves[k].life > 0 ? shz_invf_fsrra((Float)waves[k].life) : 0.0F;
+    }
+#endif
     for (i = 0; i < side; i++) {
         r0 = row0 + i;
         if (r0 >= side) {
@@ -189,6 +223,15 @@ void sea_draw(void)
                  * where one expression would do */
                 angle = wave->rate;
                 angle *= age;
+#ifdef NONMATCHING
+                /* faster: multiply by hoisted inv_life[k] instead of dividing
+                 * per vertex per wave */
+                if (age >= 0 && age < wave->life) {
+                    fade = 1.0F - ((Float)age * inv_life[k]);
+                } else {
+                    fade = 0.0F;
+                }
+#else
                 if (age < 0) {
                     fade = 0.0F;
                 } else if (age < wave->life) {
@@ -196,9 +239,22 @@ void sea_draw(void)
                 } else {
                     fade = 0.0F;
                 }
+#endif
                 if (fade != 0.0F) {
+#ifdef NONMATCHING
+                    /* faster: SH4ZAM's FSRRA quotient, where the console
+                     * divides. dist is a root, 0 or more, and
+                     * sea_wave_falloff is 0.005, which nothing writes, so the
+                     * divisor is 1 or more, and a vertex's distance from a
+                     * wave in the stage keeps it far below 2^64. the swing
+                     * only lifts and tints the drawn sea, so FSRRA's error
+                     * of about 2^-20 moves no play */
+                    swing = shz_divf_fsrra(njSin(angle) * fade,
+                                           1.0F + (dist * sea_wave_falloff));
+#else
                     swing = njSin(angle) * fade /
                             (1.0F + (dist * sea_wave_falloff));
+#endif
                     sum += swing;
                     swing *= wave->pos.z;
                     if (swing > sea_wave_height_max) {
@@ -218,9 +274,16 @@ void sea_draw(void)
                 sum = 0.0F;
             }
             src++; /* past the model's color, which the blend replaces */
+#ifdef NONMATCHING
+            /* A calm vertex has no crest. Neighboring rows also share
+             * colors, even partway through a scroll. */
+            color = sea_color(vlist[(r0 + j) * CHUNK_D8_WORDS],
+                              vlist[(r1 + j) * CHUNK_D8_WORDS], frac, sum);
+#else
             color = color_blend(vlist[(r0 + j) * CHUNK_D8_WORDS],
                                 vlist[(r1 + j) * CHUNK_D8_WORDS], frac);
             color = color_blend(color, CREST_COLOR, sum);
+#endif
             *dst++ = color;
         }
     }

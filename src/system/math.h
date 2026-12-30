@@ -25,9 +25,21 @@ void current_matrix_angles_yxz(Angle *ax, Angle *ay, Angle *az);
 void direction_angles_xy(Float x, Float y, Float z, Angle *ax, Angle *ay);
 void direction_angles_xz(Float x, Float y, Float z, Angle *ax, Angle *az);
 
+#ifdef NONMATCHING
+/* Ninja counts points less than 0.025 apart in squared distance as
+ * one. Beyond that threshold, distinct squares can still have equal
+ * roots after FSQRT rounds them to single precision. */
+static __inline__ Float nearest_distance(Float square)
+{
+    return square < 0.025F ? 0.0F : shz_sqrtf(square);
+}
+#endif
+
 /* the square of the distance from point to the segment that starts at line's
  * (px, py, pz) and runs the length of its vector. where nearest isn't null,
- * the segment's point nearest to point goes there */
+ * the segment's point nearest to point goes there. nearest must not be point:
+ * two arms of the shipped body read point after they write nearest, and the
+ * port's side reads it first */
 Float point_segment_distance2(const NJS_POINT3 *point, const NJS_LINE *line,
                               NJS_POINT3 *nearest);
 /* the distance from point to plane: positive on the side plane's vector

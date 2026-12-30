@@ -15,19 +15,27 @@ EXPECTED += $(STUB_LINKS)
 # names the body's first include alone, and each other include waits on
 # that one. A grouped rule would give each include a list of all the
 # others, so a body would cost make the square of its count, and one body's
-# land has thousands. The rule runs again when this file, which writes its
-# command, changes. Where any include is missing, the rule takes FORCE, so
-# removing one regenerates the body. These rules also order the first
-# dependency scan, before a .d exists
+# land has thousands. The rule runs body_data, and runs again when the text
+# of a macro that writes its command changes. BODY_MACROS names them:
+# body_data, body_rules, whose recipe runs it, body_source, which gives it
+# each body's arguments, and original, which names the file a full body
+# reads. BODY_CMD holds their text, and the Makefile rewrites it only where
+# that text changes, so a comment here regenerates no body. A macro the
+# rule comes to run joins BODY_MACROS. Where any include is missing, the
+# rule takes FORCE, so removing one regenerates the body. These rules also
+# order the first dependency scan, before a .d exists
 BODY_TOOLS := tools/body_bindings.py tools/body_data.py tools/csource.py tools/layout.py tools/config.py \
               tools/decls.py tools/kinds.py tools/split.py tools/guards.py tools/inline.py
+BODY_MACROS := body_data body_rules body_source original
+BODY_CMD := build/body-inputs/body_data.cmd
+body_data = $$(python_cmd) tools/body_data.py $3 $1 $2 $(if $4,--original $(firstword $4),--stub)
 define body_rules
 $(firstword $(call body_includes,$1,$2)): $1 $(call body_binding_inputs,$1) $(if $4,offsets/$(basename $1).txt) \
         $(body_headers.$1) config/$3/splits.txt \
-        $(wildcard config/$3/symbols.txt config/1st_read/symbols.txt) $(BODY_TOOLS) config/bodies.mk $4 \
+        $(wildcard config/$3/symbols.txt config/1st_read/symbols.txt) $(BODY_TOOLS) $(BODY_CMD) $4 \
         $(if $(filter-out $(wildcard $(call body_includes,$1,$2)),$(call body_includes,$1,$2)),FORCE)
 	@$$(call status,data,$1)
-	$$(Q)python3 tools/body_data.py $3 $1 $2 $(if $4,--original $(firstword $4),--stub)
+	$$(Q)$(call body_data,$1,$2,$3,$4)
 $(wordlist 2,$(words $(body_files.$1)),$(call body_includes,$1,$2)): | $(firstword $(call body_includes,$1,$2)) ;
 endef
 
@@ -74,7 +82,7 @@ stub_object = build/stub/obj/$(patsubst $(call image,$1)/%,%,$1).obj
 $(STUB_LINKS): build/stub/link/%.bin: $$(call stub_object,$$*) \
         build/stub/link/%.rows tools/link.py tools/sysrof.py tools/config.py $(R32_ID)
 	@$(call status,link,$@)
-	$(Q)python3 tools/link.py --stub $< $(call image,$*)
+	$(Q)$(python_cmd) tools/link.py --stub $< $(call image,$*)
 $(STUB_LINKS:.bin=.rows): ;
 
 
@@ -85,7 +93,7 @@ $(STUB_OBJ): %.obj: %.lis
 $(STUB_OBJ:.obj=.lis): ;
 $(MEASURED): build/offsets/%.txt: build/stub/obj/%.obj tools/body_offsets.py tools/shc_listing.py tools/sysrof.py $(BODY_TOOLS)
 	@$(call status,offset,$*.c)
-	$(Q)python3 tools/body_offsets.py $*.c $(<:.obj=.lis) $@
+	$(Q)$(python_cmd) tools/body_offsets.py $*.c $(<:.obj=.lis) $@
 $(MEASURED:.txt=.ok): build/offsets/%.ok: build/offsets/%.txt offsets/%.txt
 	$(Q)cmp $< offsets/$*.txt || { [ $$? = 1 ] && echo "offsets/$*.txt disagrees with its native stub; run make offsets"; false; }
 	$(Q)touch $@

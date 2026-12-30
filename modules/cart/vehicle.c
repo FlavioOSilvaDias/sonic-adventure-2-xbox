@@ -37,6 +37,12 @@
 /* port_stop, by which this side stops the game where the heap has no kart */
 #include "engine/dc/crash.h"
 #endif
+#ifdef NONMATCHING
+/* zam_vec3_turn_yxz, by which this side turns a vector. its positions and
+ * offsets lie far below 10^38, so it comes near the shipped floats, as turn.h
+ * says */
+#include "engine/dc/turn.h"
+#endif
 
 #define KART_PAD(kart) cart_pad_history[cart_pad_frame][(kart)->player]
 /* RADIANS(radians), but by a Float product */
@@ -366,6 +372,13 @@ struct task *cart_create_racer(struct cart_start *start)
     struct task *task;
     struct cart_vehicle *kart;
     task = task_create(TASK_WORK, 2, racer_step, racer_name);
+#ifdef NONMATCHING
+    /* this side stops the game where the heap has no task, as it does below
+     * where it has no kart. the matching side writes the draw through null */
+    if (task == NULL) {
+        port_stop("HEAP", racer_name, 0);
+    }
+#endif
     task->draw = racer_draw;
     task->destructor = racer_destroy;
     kart = task->motion.p = syCalloc(1, sizeof(struct cart_vehicle));
@@ -384,7 +397,17 @@ struct task *cart_create_racer(struct cart_start *start)
     kart->start = *start;
     init_racer(task);
     player_work[0] = task->work;
+#ifdef NONMATCHING
+    /* this side stops the game where the heap has no collision record too.
+     * the checkpoints, the rings, the balloons, the ramps and the traffic
+     * touch a racer only through its record, so a racer without one would
+     * pass through them all */
+    if (!collision_init(task, racer_shape, 1, COLLISION_ENEMY)) {
+        port_stop("HEAP", racer_name, 0);
+    }
+#else
     collision_init(task, racer_shape, 1, COLLISION_ENEMY);
+#endif
     return task;
 }
 
@@ -1176,6 +1199,10 @@ static void spin_out(struct task *task)
 
 static void rotate_vector(struct angles *angles, NJS_VECTOR *vector)
 {
+#ifdef NONMATCHING
+    /* the kernel turns by SH4ZAM in place of the matrix calls below */
+    zam_vec3_turn_yxz(angles->x, angles->y, angles->z, &vector->x, &vector->x);
+#else
     njPushMatrix(NULL);
     njUnitMatrix(NULL);
     njRotateZ(NULL, angles->z);
@@ -1183,6 +1210,7 @@ static void rotate_vector(struct angles *angles, NJS_VECTOR *vector)
     njRotateY(NULL, angles->y);
     njCalcVector(NULL, vector, vector);
     njPopMatrix(1);
+#endif
 }
 
 static void draw_shadow(struct task *task)

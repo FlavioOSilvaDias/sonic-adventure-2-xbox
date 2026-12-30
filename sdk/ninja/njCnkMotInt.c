@@ -247,6 +247,12 @@ void njGetCnkMotionTranslate(Float *pos, Int spline_flag)
     Uint32 middle;
 
     TAKE_ENTRY(_nj_motion_data_info_.mdata)
+#ifdef NONMATCHING
+    /* Selecting an event drawer needs the entry but no interpolation. */
+    if (pos == NULL) {
+        return;
+    }
+#endif
     keys = _nj_motion_data_info_.p[0];
     nb = _nj_motion_data_info_.nb[0];
     lower = 0;

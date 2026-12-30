@@ -1,0 +1,25 @@
+# the NONMATCHING sides whose choice tools/xbox_sides.py's rule gets wrong for
+# the Xbox port: PATH shipped|port TEXT, as its head says
+
+# plain C, whose speed-up also skips a node the matrix stack has no room for
+sdk/ninja/njCnkModelE.c port faster: push once per sibling list
+sdk/ninja/njCnkModelS.c port faster: push once per sibling list
+sdk/ninja/njCnkModifier.c port faster: push once per sibling list
+# the 16:9 clip of the land
+src/collision/world.c port faster: cache the 16:9 clip scale factor
+# these go with a speed-up in the same function
+src/effect/particle.c shipped for quad.z below. a depth of NaN counts as a move
+src/effect/particle.c shipped moved ? 1.0F / point.z : inv_z
+src/effect/particle.c shipped moved notes what changes z, for inv_z below
+src/effect/particle.c shipped skip a moved particle whose point.z is 0
+src/system/util.c shipped wave, the sine of the angle the matching side takes again
+src/collision/world.c shipped land_collect tests each sphere on this side.
+src/collision/world.c shipped Test each run's mask once. A zero mask belongs to every view.
+modules/event/mirror.c shipped static NJS_POINT3 centers[MIRRORS];
+sdk/ninja/njCnkMotLinkSrc.c shipped Float c[3];
+sdk/ninja/njCnkMotLinkSrc.c shipped Float s = 1.0F - rate;
+sdk/ninja/njCnkShapeSrc.c shipped Float s = 1.0F - rate;
+sdk/ninja/njCnkShapeSrc.c shipped Float scale;
+sdk/ninja/njMotSrc.c shipped the shape steps' blends
+src/stage/path.c shipped With no segment, leave the projected point and distance alone.
+src/stage/path.c shipped nearest_distance(square)

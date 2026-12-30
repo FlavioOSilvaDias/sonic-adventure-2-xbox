@@ -34,6 +34,12 @@
 #include "vmu/vibration.h"
 
 #include "shared/shouko/text.inc"
+#ifdef NONMATCHING
+/* zam_vec3_place_y and zam_vec3_turn_yxz, by which this side places a point
+ * and turns a vector. its positions and offsets lie far below 10^38, so it
+ * comes near the shipped floats, as turn.h says */
+#include "engine/dc/turn.h"
+#endif
 
 /* a shouko's modes, in its work's mode */
 enum shouko_mode {
@@ -587,12 +593,19 @@ static void shouko_move(struct task *task, struct task_work *work,
             if (work->submode == SHOUKO_GUNNER) {
                 work->mode = MODE_BRAKE;
                 path_point_pos(path, LAST_SEGMENT(path), &sample.pos);
+#ifdef NONMATCHING
+                /* the kernel turns by SH4ZAM in place of the matrix calls
+                 * below */
+                zam_vec3_place_y(&enemy->home.x, PATH_TURN(enemy),
+                                 &sample.pos.x, &work->pos.x);
+#else
                 njPushMatrixEx();
                 njUnitMatrix(NULL);
                 njTranslateEx(&enemy->home);
                 njRotateY(NULL, PATH_TURN(enemy));
                 njCalcPoint(NULL, &sample.pos, &work->pos);
                 njPopMatrixEx();
+#endif
                 return;
                 /* @hack spelling: the bomber's lines in an else after the
                  * gunner's return, where the lines after the if would do */
@@ -608,12 +621,18 @@ static void shouko_move(struct task *task, struct task_work *work,
         path_get_sample(path, &sample);
         /* place the sample in the world: the path's points are offsets from
          * enemy->home, turned about y by PATH_TURN(enemy) */
+#ifdef NONMATCHING
+        /* the kernel turns by SH4ZAM in place of the matrix calls below */
+        zam_vec3_place_y(&enemy->home.x, PATH_TURN(enemy), &sample.pos.x,
+                         &work->pos.x);
+#else
         njPushMatrixEx();
         njUnitMatrix(NULL);
         njTranslateEx(&enemy->home);
         njRotateY(NULL, PATH_TURN(enemy));
         njCalcPoint(NULL, &sample.pos, &work->pos);
         njPopMatrixEx();
+#endif
         enemy->spd = work->pos;
         njSubVector(&enemy->spd, &enemy->last_pos);
         /* tilt the shouko as the path's up vector leans, then head it along
@@ -622,10 +641,18 @@ static void shouko_move(struct task *task, struct task_work *work,
         dir.y = 1.0F;
         dir.z = 0.0F;
         njPushMatrixEx();
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's fused YZX rotation initialization replaces the unit
+         * load and three single turns (test_zam.TurnedUnitMatrices) */
+        shz_xmtrx_init_rotation_yzx_u16((Uint16)PATH_TURN(enemy),
+                                        (Uint16)sample.ang_z,
+                                        (Uint16)sample.ang_x);
+#else
         njUnitMatrix(NULL);
         njRotateY(NULL, PATH_TURN(enemy));
         njRotateZ(NULL, sample.ang_z);
         njRotateX(NULL, sample.ang_x);
+#endif
         njCalcVector(NULL, &dir, &dir);
         work->ang.x = (Angle)(asinf(dir.z) * ANGLE_PER_RADIAN);
         work->ang.z = -(Angle)(atan2f(dir.x, dir.y) * ANGLE_PER_RADIAN);
@@ -712,12 +739,18 @@ static void shouko_calc_point(struct task_work *work, NJS_POINT3 *point)
 /* turn vector from the shouko's own frame into the world's */
 static void shouko_calc_vector(struct task_work *work, NJS_VECTOR *vector)
 {
+#ifdef NONMATCHING
+    /* the kernel turns by SH4ZAM in place of the matrix calls below */
+    zam_vec3_turn_yxz(work->ang.x, work->ang.y, work->ang.z, &vector->x,
+                      &vector->x);
+#else
     njPushMatrix(&_nj_unit_matrix_);
     njRotateZ(NULL, work->ang.z);
     njRotateX(NULL, work->ang.x);
     njRotateY(NULL, work->ang.y);
     njCalcVector(NULL, vector, vector);
     njPopMatrixEx();
+#endif
 }
 
 /* turn spd toward the first collision shape of the player nearest the

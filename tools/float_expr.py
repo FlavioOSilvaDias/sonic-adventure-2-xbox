@@ -15,7 +15,7 @@ floating type reads as one the pass can't read.
 
 from functools import lru_cache
 
-from csource import GNU_TYPES, Expressions
+from float_syntax import GNU_TYPES, Expressions
 from layout import LayoutError
 
 

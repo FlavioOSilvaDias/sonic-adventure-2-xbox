@@ -28,6 +28,12 @@
 #include "system/texture.h"
 #include "system/util.h"
 #include "vmu/vibration.h"
+#ifdef NONMATCHING
+/* zam_vec3_turn_yxz, by which this side turns a vector. its positions and
+ * offsets lie far below 10^38, so it comes near the shipped floats, as turn.h
+ * says */
+#include "engine/dc/turn.h"
+#endif
 
 /* the emi's work->mode, which skips 10: no code sets it. work->submode holds
  * its emi_kind */
@@ -611,12 +617,17 @@ static void emi_point_to_world(struct task_work *work, NJS_POINT3 *pos)
 
 static void emi_vector_to_world(struct task_work *work, NJS_VECTOR *vec)
 {
+#ifdef NONMATCHING
+    /* the kernel turns by SH4ZAM in place of the matrix calls below */
+    zam_vec3_turn_yxz(work->ang.x, work->ang.y, work->ang.z, &vec->x, &vec->x);
+#else
     njPushMatrix(&_nj_unit_matrix_);
     njRotateZ(NULL, work->ang.z);
     njRotateX(NULL, work->ang.x);
     njRotateY(NULL, work->ang.y);
     njCalcVector(NULL, vec, vec);
     njPopMatrixEx();
+#endif
 }
 
 /* send a jet from each side of the emi's back as it aims and charges. the
@@ -846,6 +857,26 @@ static void emi_move(struct task_work *work, struct enemy_work *enemy)
          * floor_normal is (0, 1, 0), or zero before the first
          * enemy_meet_stage, so njUnitVector takes a zero push (JSR at 0x1098
          * of the object's code) */
+#ifdef NONMATCHING
+        /* this side repairs the bug tagged above: a zero horizontal push
+         * skips straight to FALL_STEP down instead of normalizing to NaNs */
+        if ((push.x * push.x) + (push.z * push.z) > 0.0F) {
+            njUnitVector(&push);
+            line.px = 0.0F;
+            plane.px = 0.0F;
+            line.py = 0.0F;
+            plane.py = 0.0F;
+            line.pz = 0.0F;
+            plane.pz = 0.0F;
+            line.vx = push.x;
+            line.vy = push.y;
+            line.vz = push.z;
+            plane.vx = enemy->floor_normal.x;
+            plane.vy = enemy->floor_normal.y;
+            plane.vz = enemy->floor_normal.z;
+            njDistanceL2PL(&line, &plane, &push);
+        }
+#else
         njUnitVector(&push);
         /* @hack spelling: line's and plane's points cleared in turn, where
          * each record's three in a row would do */
@@ -862,6 +893,7 @@ static void emi_move(struct task_work *work, struct enemy_work *enemy)
         plane.vy = enemy->floor_normal.y;
         plane.vz = enemy->floor_normal.z;
         njDistanceL2PL(&line, &plane, &push);
+#endif
         /* @bug logic: the start of a fall always moves the emi FALL_STEP
          * down, since this test never passes. line and plane both pass through
          * the origin. so on a floor too steep for EMI_ARMORED, njDistanceL2PL

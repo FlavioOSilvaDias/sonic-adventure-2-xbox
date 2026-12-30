@@ -1848,10 +1848,17 @@ enum player_wall {
     PLAYER_WALL_ASKEW,
     PLAYER_WALL_HEAD_ON
 };
+#ifdef NONMATCHING
+/* Use the direction from the offer or the level side normal.
+ * A horizontal test needs a nonzero x or z to take a heading.
+ * FALSE means neither contact gave the player a direction. */
+Bool player_push_direction(struct task_work *work, struct player *record,
+                           NJS_VECTOR *away, Bool horizontal);
+#endif
 /* the graders. the way toward the offer runs from the player to its offer, as
  * player_dir_from_offer finds it. without an offer it runs against the normal
  * that collision_get_normal gives for the player's collision record. where
- * that gives none, it runs against the vector's last value.
+ * that gives none, the port returns PLAYER_WALL_NONE.
  *
  * player_face_offer grades the player's heading against the way toward its
  * offer, and player_stick_into_offer the stick's. player_stick_into_wall and
@@ -1859,8 +1866,9 @@ enum player_wall {
  * reversed, and give PLAYER_WALL_NONE where wall_normal is zero.
  * player_stick_ahead grades the stick against the heading. a grader of the
  * stick gives PLAYER_WALL_NONE where player_read_stick is FALSE.
- * player_move_into_offer grades the motion's spd, reversed, against a vector
- * it never sets */
+ * player_move_into_offer grades the reverse of spd. The image loses
+ * the other vector. The port uses the direction from the offer or the
+ * level side normal and gives PLAYER_WALL_NONE at rest. */
 int player_face_offer(struct task_work *work, struct player_motion *motion,
                       struct player *record);
 int player_stick_into_wall(struct task_work *work, struct player *record);
@@ -1944,11 +1952,12 @@ void player_accel_air_weightless(struct task_work *work,
 void player_accel_path(struct task_work *work, struct player_motion *motion,
                        struct player *record);
 /* pushing or pulling: the player faces its offer, or the wall where it has
- * none. accel.x alone takes the push. a stick that grades PLAYER_WALL_HEAD_ON
- * against the offer pushes ahead by ground_accel times its stroke, and one
- * that grades PLAYER_WALL_AWAY pulls back by as much. any other slows the
- * player by ground_drag. a still player held by the ground's still_grip
- * doesn't move */
+ * none. The port keeps the current heading and applies drag if both
+ * are missing. Only accel.x takes the push. A stick graded
+ * PLAYER_WALL_HEAD_ON against the offer pushes ahead by ground_accel
+ * times its stroke. PLAYER_WALL_AWAY pulls back by as much. Any other
+ * direction slows the player by ground_drag. A still player held by
+ * the ground's still_grip doesn't move. */
 void player_accel_push(struct task_work *work, struct player_motion *motion,
                        struct player *record);
 /* gravity, half the resistance, and the pad's axes. x1 turns the player by
@@ -2122,8 +2131,12 @@ void fun_8c049304(int slot, NJS_VECTOR *spd, struct angles *ang, Sint16 lock);
  * its ang.y */
 void player_set_angles(int slot, Angle x, Angle y, Angle z);
 /* turn the player toward (x, y, z). ang.y and the motion's aim_y take the
- * heading atan2f(z, x), and ang.x and ang.z tilt the player toward y. z must
- * not be 0, nor x and y both: the angles divide by values that are 0 then */
+ * heading atan2f(z, x), and ang.x and ang.z tilt the player toward y. ang.x
+ * takes a turn of 0 where the heading's sine is 0, as it is where z is 0, and
+ * ang.z where x and y are both 0: the shipped angles divide by 0 there. ang.x
+ * takes a turn of 0 too where z passes the length times that sine, as it does
+ * for most level directions with x above 0, since the heading is cut toward 0:
+ * the shipped arccosine of that quotient is a NaN */
 void player_face_along(int slot, Float x, Float y, Float z);
 /* PLAYER_REQUEST_UPDRAFT with player_set_acc. nothing happens while
  * game_state.cleared is 1 */
@@ -2513,8 +2526,9 @@ int player_collide(struct task_work *work, struct player_motion *motion,
  * image reads that y from a word of the stack that no path sets, and this
  * stands for the word where the frames of the image's code say what it holds:
  * each site that sets this names the value the image leaves there. it is 0
- * anywhere else, a normal that lies level. walker_step clears it as it ends,
- * so only a mech's step holds anything in it */
+ * anywhere else, a normal that lies level. player_collide sets it for one
+ * call of the slide and clears it after, and walker_step clears it as it
+ * ends, so outside that call only a mech's step holds anything in it */
 extern Float player_slide_y;
 #endif
 /* the collision step of a climbing player, which returns PLAYER_CRASHED,

@@ -5,9 +5,10 @@ build.
 
 make dc's loader refuses a file that doesn't fit the room its caller passes,
 where the shipped loader reads the file unchecked. The port chose each room,
-and no goal holds a room to the disc's files, so a room can be smaller than
-a file the disc holds: an attract demo's file had the room of a mini
-event's, and each of the disc's six decodes to 64 KB more.
+so a room can be smaller than a file the disc holds: an attract demo's file
+had the room of a mini event's, and each of the disc's six decodes to 64 KB
+more. make dc-disc runs this on the files of each disc it builds, before
+it publishes the disc.
 config/loads.txt lists the loads, and its head gives a row's form and what
 the table leaves out.
 
@@ -16,10 +17,13 @@ Without DIRECTORY, a run holds the table to the tree. It fails where:
 - a row is out of the form the table's head gives;
 - a row's header gives no number for its room, as make dc's GCC compiles
   the header;
+- a row's room comes to no bytes, or to more than main RAM's 16 MB, as a
+  NAME-NAME whose second macro lies past its first does: a load passes its
+  room as a Uint32;
 - a row's source, as make dc's GCC compiles it, doesn't name each macro of
   the row's room;
-- a row's pattern names no file of config/jp-disc.sha256, the disc's
-  inventory.
+- a row's pattern matches no file in config/jp-disc.sha256. All releases
+  share the same SONIC2/ files.
 
 With DIRECTORY, an extraction of the disc's files as make dc-disc's
 DISC_FILES names one, a run then reads each file a row names. It fails
@@ -53,9 +57,8 @@ from pathlib import Path
 
 import csource
 from config import at_root, fail, rows
-from dc_extracted import CATALOG, inventory
 from dc_memory import AREAS_H, numbers
-from disc import sha256
+from disc import CATALOG, inventory, sha256
 from tool_process import run
 
 LOADS = Path('config/loads.txt')
@@ -68,6 +71,8 @@ BOUNDS = (WITHIN, EXACTLY)
 MACRO = r'[A-Z_][A-Z0-9_]*'
 # a row's ROOM: a macro, or the difference of two
 ROOM = re.compile(rf'({MACRO})(?:-({MACRO}))?')
+# main RAM's bytes, past which no room lies
+RAM_BYTES = 16 << 20
 
 # a row: its pattern, form and bound, its room as the row spells it and in
 # bytes, the disc's files it names, in path order, and its path:line
@@ -75,9 +80,10 @@ Load = namedtuple('Load', 'pattern form bound room bytes files where')
 
 
 def room(header, spelled, where):
-    """The bytes of a row's ROOM, spelled, by the macros of its HEADER. One
-    out of ROOM's form fails, naming where, as does one the header gives no
-    number for."""
+    """The bytes of a row's ROOM, spelled, by the macros of its HEADER, as a
+    Uint32 holds them. One out of ROOM's form fails, naming where, as do one
+    the header gives no number for and one of no bytes or more than main
+    RAM's."""
     names = ROOM.fullmatch(spelled)
     if names is None:
         fail(f'{where}: {spelled}: not a room, a macro or NAME-NAME')
@@ -86,7 +92,10 @@ def room(header, spelled, where):
         given = numbers(Path(header), wanted)
     except SystemExit:
         fail(f'{where}: {header} gives no number for {spelled}')
-    return (given[wanted[0]] - (given[wanted[1]] if len(wanted) == 2 else 0)) % 2**32
+    size = (given[wanted[0]] - (given[wanted[1]] if len(wanted) == 2 else 0)) % 2**32
+    if not 0 < size <= RAM_BYTES:
+        fail(f"{where}: {spelled}: a room of {size} bytes, outside 1 to main RAM's {RAM_BYTES}")
+    return size
 
 
 def loads(path=LOADS):
@@ -160,7 +169,7 @@ def problems(found, directory, prskit):
                 if name not in checked:
                     path = directory / name
                     checked[name] = (f'{path}: missing from the extraction' if not path.is_file()
-                                     else f"{path}: not the Japanese disc's file, by {CATALOG}"
+                                     else f"{path}: not the retail disc's file, by {CATALOG}"
                                      if sha256(path) != digests[name] else None)
                     if checked[name]:
                         faults.append(checked[name])

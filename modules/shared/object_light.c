@@ -157,6 +157,29 @@ static Bool object_light_blend(struct task *task, struct light *out, int player)
          * dir is zero where every queued light is black, and njUnitVector then
          * makes each part of it not a number (JSR @R3 at 0x256 of the object's
          * code) */
+#ifdef NONMATCHING
+        /* this side repairs the three bugs tagged here: guard zero dir, zero
+         * weight sum and zero total against division by 0 and NaNs */
+        if ((dir.x * dir.x) + (dir.y * dir.y) + (dir.z * dir.z) > 0.0F) {
+            njUnitVector(&dir);
+        }
+        queued = njAbs(out->r) + njAbs(out->g) + njAbs(out->b);
+        own = njAbs(lights[player].r) + njAbs(lights[player].g) +
+              njAbs(lights[player].b);
+        if (queued + own > 0.0F) {
+            queued_weight = queued / (queued + own);
+            own_weight = own / (queued + own);
+        } else {
+            queued_weight = 0.0F;
+            own_weight = 1.0F;
+        }
+        dir.x = (dir.x * queued_weight) + (lights[player].dir.x * own_weight);
+        dir.y = (dir.y * queued_weight) + (lights[player].dir.y * own_weight);
+        dir.z = (dir.z * queued_weight) + (lights[player].dir.z * own_weight);
+        if ((dir.x * dir.x) + (dir.y * dir.y) + (dir.z * dir.z) > 0.0F) {
+            njUnitVector(&dir);
+        }
+#else
         njUnitVector(&dir);
         queued = njAbs(out->r) + njAbs(out->g) + njAbs(out->b);
         own = njAbs(lights[player].r) + njAbs(lights[player].g) +
@@ -172,6 +195,7 @@ static Bool object_light_blend(struct task *task, struct light *out, int player)
         dir.y = (dir.y * queued_weight) + (lights[player].dir.y * own_weight);
         dir.z = (dir.z * queued_weight) + (lights[player].dir.z * own_weight);
         njUnitVector(&dir);
+#endif
         /* @hack spelling: the direction copied member by member, where
          * out->dir = dir would do */
         out->dir.x = dir.x;
@@ -190,7 +214,16 @@ static Bool object_light_blend(struct task *task, struct light *out, int player)
         if (peak > 1.0F) {
             /* @hack spelling: peak reused for its own reciprocal, where the
              * reciprocal in a local of its own would do */
+#ifdef NONMATCHING
+            /* faster: SH4ZAM's FSRRA of peak's square gives 1 / peak, where
+             * the console divides. peak is past 1 here, so FSRRA's operand
+             * is positive and well inside its range. the colors it scales
+             * are clamped to 0 to 1 below, and only shade the players, so
+             * FSRRA's error of about 2^-20 moves no play */
+            peak = shz_invf_fsrra(peak);
+#else
             peak = 1.0F / peak;
+#endif
             out->r *= peak;
             out->g *= peak;
             out->b *= peak;
@@ -199,10 +232,21 @@ static Bool object_light_blend(struct task *task, struct light *out, int player)
          * light is black. intensity and ambient are then 0 / 0, and the tests
          * below let that through (FDIV FR13,FR3 at 0x36e and 0x37e of the
          * object's code) */
+#ifdef NONMATCHING
+        /* this side repairs the bug tagged above: a total of 0 contributes 0
+         * instead of 0 / 0 */
+        out->intensity =
+            (total > 0.0F ? (out->intensity / total) * queued_weight : 0.0F) +
+            (lights[player].intensity * own_weight);
+        out->ambient =
+            (total > 0.0F ? (out->ambient / total) * queued_weight : 0.0F) +
+            (lights[player].ambient * own_weight);
+#else
         out->intensity = (out->intensity / total * queued_weight) +
                          (lights[player].intensity * own_weight);
         out->ambient = (out->ambient / total * queued_weight) +
                        (lights[player].ambient * own_weight);
+#endif
         if (out->r > 1.0F) {
             out->r = 1.0F;
         }
@@ -313,11 +357,26 @@ struct light *object_light_add_near(const struct light *light, int player,
         /* @bug arithmetic: divides by distance, which is 0 for a player at
          * pos. scale is then infinite, and each part of dir, 0 times it, is
          * not a number (FDIV FR4,FR5 at 0x662 of the object's code) */
+#ifdef NONMATCHING
+        /* faster and NaN-free: SH4ZAM's FSRRA of distance's square gives
+         * 1 / distance for positive distance, and 0 leaves dir zero instead of
+         * 0 * Inf = NaN */
+        scale = distance > 0.0F ? shz_invf_fsrra(distance) : 0.0F;
+#else
         scale = 1.0F / distance;
+#endif
         queued->dir.x = to_player.x * scale;
         queued->dir.y = to_player.y * scale;
         queued->dir.z = to_player.z * scale;
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSRRA quotient, where the console divides. range
+         * is past distance, which is 0 or more, so range is positive: 30 or
+         * 50, or a torch's placed scale. the fade only dims the light's
+         * color, so FSRRA's error of about 2^-20 moves no play */
+        fade = shz_divf_fsrra(range - distance, range);
+#else
         fade = (range - distance) / range;
+#endif
         queued->r *= fade;
         queued->g *= fade;
         queued->b *= fade;

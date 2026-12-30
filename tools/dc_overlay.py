@@ -273,27 +273,34 @@ def chao_imports(image, parent, wanted):
 
 
 def imports(image, terminal, resident, parent, owned):
-    # Older area links already bound some names from a placed Chao object.
-    # They must still name the same storage in the Chao executable being loaded.
+    # The area build binds some names to a placed Chao object first. They must
+    # still name the same storage in the Chao executable being loaded.
     chao_names = {}
     if parent is not None:
         chao_names.update(chao_banks(parent))
         chao_names.update(chao_imports(image, parent, terminal.undefined | terminal.absolute.keys()))
+
+    def owner(name):
+        # the one address a name's provider gives it, whether or not the
+        # area build bound the name already
+        owners = [table[name] for table in (resident.defined, chao_names) if name in table]
+        if len(owners) > 1:
+            raise ValueError(f'{name} is defined by both the resident and Chao')
+        return owners[0] if owners else None
+
     for name, address in terminal.absolute.items():
-        if owned.get(name) == address or chao_names.get(name) == address:
+        if owned.get(name) == address or (name in chao_names and owner(name) == address):
             continue
         raise ValueError(f'{terminal.path}: unverified absolute symbol {name} at {address:#010x}')
     bound, missing = {}, []
     for name in sorted(terminal.undefined):
-        owners = [table[name] for table in (resident.defined, chao_names) if name in table]
-        if len(owners) > 1:
-            raise ValueError(f'{name} is defined by both the resident and Chao')
-        if owners:
-            if not re.fullmatch(r'[A-Za-z_.$][A-Za-z0-9_.$]*', name):
-                raise ValueError(f'{terminal.path}: unsupported import spelling {name!r}')
-            bound[name] = owners[0]
-        else:
+        address = owner(name)
+        if address is None:
             missing.append(name)
+            continue
+        if not re.fullmatch(r'[A-Za-z_.$][A-Za-z0-9_.$]*', name):
+            raise ValueError(f'{terminal.path}: unsupported import spelling {name!r}')
+        bound[name] = address
     if missing:
         raise ValueError(f'{terminal.path}: unresolved: {", ".join(missing)}')
     return bound
@@ -329,10 +336,10 @@ def link_image(image, terminal, resident, output, toolchain, chao=None):
         names.write_text(''.join(f'{n} = 0x{v:08x};\n' for n, v in bound.items()))
         linked = temporary / 'image.elf'
         ld = toolchain / 'bin/sh-elf-ld'
-        cmd = [ld, '-EL', '--no-undefined', '--fatal-warnings', '-z', 'max-page-size=4096',
-               '--defsym', f'overlay_base={base:#x}']
+        cmd = [ld, '-EL', '--no-undefined', '--fatal-warnings', '--no-warn-rwx-segments',
+               '-z', 'max-page-size=4096', '--defsym', f'overlay_base={base:#x}']
         if image == 'chao':
-            cmd.extend(['--no-warn-rwx-segments', '--defsym', f'chao_model_base={MODELS.base:#x}',
+            cmd.extend(['--defsym', f'chao_model_base={MODELS.base:#x}',
                         '--defsym', f'chao_motion_base={MOTIONS.base:#x}'])
         cmd.extend(['-T', names, '-T', script, '-e', hex(base), '-o', linked, terminal])
         run(cmd, check=True)

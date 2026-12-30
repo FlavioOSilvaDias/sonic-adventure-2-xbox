@@ -40,20 +40,6 @@
 
 static Float mover_player_distance(struct task *task, int player);
 
-#ifdef NONMATCHING
-/* the squared distance from pos to point, summed as SHC's code sums it. SHC
- * squares the y difference by FMUL, then adds the x and z squares by FMAC.
- * the sum thus rounds as the console's does */
-static Float distance2(const NJS_POINT3 *point, const NJS_POINT3 *pos)
-{
-    Float dx = point->x - pos->x;
-    Float dy = point->y - pos->y;
-    Float dz = point->z - pos->z;
-
-    return __builtin_fmaf(dz, dz, __builtin_fmaf(dx, dx, dy * dy));
-}
-#endif
-
 struct mover *mover_alloc(struct task *task)
 {
     struct mover *mover;
@@ -97,12 +83,34 @@ void mover_step(struct task *task)
     acc->z = 0.0F;
     if (mover->flags & MOVER_CAN_REST) {
         if (mover->flags & MOVER_RESTING) {
+#ifdef NONMATCHING
+            /* faster: compare squared speed against REST_SPEED^2 to avoid
+             * FSQRT */
+            if (!collision_pushed(task) &&
+                shz_vec3_magnitude_sqr(shz_vec3_deref(spd)) <=
+                    (REST_SPEED * REST_SPEED)) {
+                return;
+            }
+#else
             if (!collision_pushed(task) && njScalor(spd) <= REST_SPEED) {
                 return;
             }
+#endif
             mover->flags &= ~MOVER_RESTING;
         } else if ((mover->flags & MOVER_ON_FLOOR) &&
                    !(mover->flags & MOVER_AT_WALL)) {
+#ifdef NONMATCHING
+            /* faster: compare squared XZ speed against REST_SPEED^2 to avoid
+             * FSQRT */
+            if (((spd->x * spd->x) + (spd->z * spd->z)) <
+                (REST_SPEED * REST_SPEED)) {
+                spd->x = 0.0F;
+                spd->y = 0.0F;
+                spd->z = 0.0F;
+                mover->flags |= MOVER_RESTING;
+                return;
+            }
+#else
             across = *spd;
             across.y = 0.0F;
             if (njScalor(&across) < REST_SPEED) {
@@ -112,6 +120,7 @@ void mover_step(struct task *task)
                 mover->flags |= MOVER_RESTING;
                 return;
             }
+#endif
         }
     }
     pos->x += spd->x;
@@ -223,8 +232,8 @@ Float mover_target_distance(struct task *task)
     Float squared;
 
 #ifdef NONMATCHING
-    /* summed by distance2, as SHC's FMACs round the sum */
-    squared = distance2(point, pos);
+    /* faster: SH4ZAM's squared distance in place of the shipped sum */
+    squared = shz_vec3_distance_sqr(shz_vec3_deref(point), shz_vec3_deref(pos));
 #else
     squared = ((point->x - pos->x) * (point->x - pos->x)) +
               ((point->y - pos->y) * (point->y - pos->y)) +
@@ -240,8 +249,8 @@ Float mover_target_distance2(struct task *task)
     NJS_POINT3 *pos = &task->work->pos;
 
 #ifdef NONMATCHING
-    /* summed by distance2, as SHC's FMACs round the sum */
-    return distance2(point, pos);
+    /* faster: SH4ZAM's squared distance in place of the shipped sum */
+    return shz_vec3_distance_sqr(shz_vec3_deref(point), shz_vec3_deref(pos));
 #else
     return ((point->x - pos->x) * (point->x - pos->x)) +
            ((point->y - pos->y) * (point->y - pos->y)) +
@@ -300,8 +309,8 @@ Float mover_home_distance(struct task *task)
     Float squared;
 
 #ifdef NONMATCHING
-    /* summed by distance2, as SHC's FMACs round the sum */
-    squared = distance2(point, pos);
+    /* faster: SH4ZAM's squared distance in place of the shipped sum */
+    squared = shz_vec3_distance_sqr(shz_vec3_deref(point), shz_vec3_deref(pos));
 #else
     squared = ((point->x - pos->x) * (point->x - pos->x)) +
               ((point->y - pos->y) * (point->y - pos->y)) +
@@ -317,8 +326,8 @@ Float mover_home_distance2(struct task *task)
     NJS_POINT3 *pos = &task->work->pos;
 
 #ifdef NONMATCHING
-    /* summed by distance2, as SHC's FMACs round the sum */
-    return distance2(point, pos);
+    /* faster: SH4ZAM's squared distance in place of the shipped sum */
+    return shz_vec3_distance_sqr(shz_vec3_deref(point), shz_vec3_deref(pos));
 #else
     return ((point->x - pos->x) * (point->x - pos->x)) +
            ((point->y - pos->y) * (point->y - pos->y)) +
@@ -371,8 +380,16 @@ int mover_find_player(struct task *task)
     for (player = 0; player < GAME_PLAYERS; player++) {
         other = player_work[player];
         if (other) {
+#ifdef NONMATCHING
+            /* faster: compare squared distance against sight_distance^2 to
+             * avoid FSQRT */
+            distance = mover_player_distance2(task, player);
+            if (mover->sight_distance > 0.0F &&
+                distance < (mover->sight_distance * mover->sight_distance)) {
+#else
             distance = mover_player_distance(task, player);
             if (distance < mover->sight_distance) {
+#endif
                 /* @hack type: the distance cast to Uint16, which holds each
                  * distance angle_distance returns */
                 off = (Uint16)angle_distance(mover_player_heading(task, player),
@@ -395,8 +412,8 @@ static Float mover_player_distance(struct task *task, int player)
     Float squared;
 
 #ifdef NONMATCHING
-    /* summed by distance2, as SHC's FMACs round the sum */
-    squared = distance2(point, pos);
+    /* faster: SH4ZAM's squared distance in place of the shipped sum */
+    squared = shz_vec3_distance_sqr(shz_vec3_deref(point), shz_vec3_deref(pos));
 #else
     squared = ((point->x - pos->x) * (point->x - pos->x)) +
               ((point->y - pos->y) * (point->y - pos->y)) +
@@ -411,8 +428,8 @@ Float mover_player_distance2(struct task *task, int player)
     NJS_POINT3 *pos = &task->work->pos;
 
 #ifdef NONMATCHING
-    /* summed by distance2, as SHC's FMACs round the sum */
-    return distance2(point, pos);
+    /* faster: SH4ZAM's squared distance in place of the shipped sum */
+    return shz_vec3_distance_sqr(shz_vec3_deref(point), shz_vec3_deref(pos));
 #else
     return ((point->x - pos->x) * (point->x - pos->x)) +
            ((point->y - pos->y) * (point->y - pos->y)) +
@@ -532,6 +549,52 @@ static void mover_meet_floor(struct task *task)
  * point pushes the work out of its overlap with radius. a wall whose back
  * faces the point pushes the work through to its front. the macro uses
  * mover_meet_walls' locals */
+#ifdef NONMATCHING
+/* faster: wall->normal is unit length and plane shares point.y and one of
+ * point.x/point.z, so point-to-plane distance reduces to a single fabsf(mul)
+ * without calling njDistanceP2PL (whose nearest output is discarded) */
+#define MEET_WALL(side, dir_x, dir_z, plane_x, plane_z)                        \
+    do {                                                                       \
+        if (probe->sides[side].found) {                                        \
+            NJS_VECTOR push;                                                   \
+            NJS_VECTOR reflect;                                                \
+                                                                               \
+            wall = &probe->sides[side];                                        \
+            along = ((dir_x) * wall->normal.x) + ((dir_z) * wall->normal.z);   \
+            if (along < -WALL_FACING) {                                        \
+                overlap =                                                      \
+                    radius -                                                   \
+                    ((dir_x) != 0.0F                                           \
+                         ? shz_fabsf((point.x - (plane_x)) * wall->normal.x)   \
+                         : shz_fabsf((point.z - (plane_z)) * wall->normal.z)); \
+                if (overlap > 0.0F) {                                          \
+                    plane.px = plane_x;                                        \
+                    plane.py = point.y;                                        \
+                    plane.pz = plane_z;                                        \
+                    plane.vx = wall->normal.x;                                 \
+                    plane.vy = wall->normal.y;                                 \
+                    plane.vz = wall->normal.z;                                 \
+                    PUSH_FROM_WALL();                                          \
+                }                                                              \
+            } else if (along > WALL_FACING) {                                  \
+                overlap =                                                      \
+                    radius +                                                   \
+                    ((dir_x) != 0.0F                                           \
+                         ? shz_fabsf((point.x - (plane_x)) * wall->normal.x)   \
+                         : shz_fabsf((point.z - (plane_z)) * wall->normal.z)); \
+                if (overlap < BEHIND_WALL_REACH) {                             \
+                    plane.px = plane_x;                                        \
+                    plane.py = point.y;                                        \
+                    plane.pz = plane_z;                                        \
+                    plane.vx = wall->normal.x;                                 \
+                    plane.vy = wall->normal.y;                                 \
+                    plane.vz = wall->normal.z;                                 \
+                    PUSH_FROM_WALL();                                          \
+                }                                                              \
+            }                                                                  \
+        }                                                                      \
+    } while (0)
+#else
 #define MEET_WALL(side, dir_x, dir_z, plane_x, plane_z)                        \
     do {                                                                       \
         if (probe->sides[side].found) {                                        \
@@ -569,6 +632,7 @@ static void mover_meet_floor(struct task *task)
             }                                                                  \
         }                                                                      \
     } while (0)
+#endif
 
 static void mover_meet_walls(struct task *task)
 {
@@ -584,9 +648,20 @@ static void mover_meet_walls(struct task *task)
     Float overlap;
     Float scale;
 
+#ifdef NONMATCHING
+    /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+    {
+        shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+        heading.x = sincos.sin;
+        heading.y = 0.0F;
+        heading.z = sincos.cos;
+    }
+#else
     heading.x = njSin(work->ang.y);
     heading.y = 0.0F;
     heading.z = njCos(work->ang.y);
+#endif
     point = probe->pos;
     /* @hack spelling: the two flags cleared one at a time, where one clear
      * of both would do */
@@ -646,6 +721,22 @@ static void mover_probe_stage(struct task *task)
             to_object.x = object->pos[0] - pos->x;
             to_object.y = object->pos[1] - pos->y;
             to_object.z = object->pos[2] - pos->z;
+#ifdef NONMATCHING
+            /* faster: compare squared distance against reach^2 to avoid
+             * FSQRT */
+            distance = njScalor2(&to_object);
+            scale = object->scl[0];
+            if (object->scl[1] > scale) {
+                scale = object->scl[1];
+            }
+            if (object->scl[2] > scale) {
+                scale = object->scl[2];
+            }
+            reach = scale * object->model->r;
+            if (reach < 0.0F || distance > reach * reach) {
+                continue;
+            }
+#else
             distance = njScalor(&to_object);
             scale = object->scl[0];
             if (object->scl[1] > scale) {
@@ -658,6 +749,7 @@ static void mover_probe_stage(struct task *task)
             if (distance > reach) {
                 continue;
             }
+#endif
         }
         /* @hack spelling: the object read from the list again, where object
          * would do */

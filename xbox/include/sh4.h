@@ -6,7 +6,7 @@
  *
  * each assumes the console's FPU mode, which the port's startup sets on
  * x86: rounding to nearest and denormals as zero, as the Japanese
- * bootstrap's FPSCR 0x00040000 has them (PORTS.md#constants-and-the-entry-mode),
+ * bootstrap's FPSCR 0x00040000 has them (PORTS.md#the-entry-mode),
  * for SSE in MXCSR and for the x87 in its control word, which runs the
  * doubles at 53 bits */
 #ifndef XBOX_SH4_H

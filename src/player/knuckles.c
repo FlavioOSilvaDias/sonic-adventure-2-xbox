@@ -24,6 +24,11 @@
 #include "effect/puff.h"
 #include "effect/stars.h"
 #include "effect/thunder.h"
+#ifdef NONMATCHING
+/* present_first, by which this side's draws ease the glide roll by half a
+ * step in a split frame's first picture */
+#include "engine/dc/port.h"
+#endif
 #include "event/mini_event.h"
 #include "hud/action_window.h"
 #include "hud/hud.h"
@@ -48,6 +53,11 @@
 #include "system/texture.h"
 #include "system/util.h"
 #include "vmu/vibration.h"
+#ifdef NONMATCHING
+/* this side turns a vector by zam_vec3_turn_yxz. for a vector shorter than
+ * 10^38 it comes near the shipped floats, as turn.h says */
+#include "engine/dc/turn.h"
+#endif
 
 /* the size in bytes of a hunter's record, which its task's extra points to.
  * its own fields are struct player's by_character.hunter */
@@ -1618,7 +1628,13 @@ static void hunter_next_mode(struct task_work *work,
             record->anim.next = ANIM_WALK;
             break;
         } else if (record->ball->up.y < PLAYER_SLIDE_STEEP &&
+#ifdef NONMATCHING
+                   /* faster: compare squared magnitude without FSQRT */
+                   njScalor2(&record->spd) > record->consts.slide_speed *
+                                                 record->consts.slide_speed) {
+#else
                    njScalor(&record->spd) > record->consts.slide_speed) {
+#endif
             work->mode = PLAYER_MODE_SLIDE;
             if (player_turn_along_slope(work, motion, record) < 0.0F) {
                 record->anim.next = ANIM_SLIDE_BACK;
@@ -1731,10 +1747,20 @@ static void hunter_next_mode(struct task_work *work,
             } else if (player_test_stand(work, motion, record)) {
                 work->ang.x = motion->aim_x;
                 work->ang.z = motion->aim_z;
+#ifdef NONMATCHING
+                /* faster: compare squared magnitude without FSQRT */
+                if (njScalor2(&motion->spd) <
+                    PLAYER_LAND_STILL * PLAYER_LAND_STILL) {
+                    record->anim.next = ANIM_LAND_STILL;
+                } else if (njScalor2(&motion->spd) <
+                           PLAYER_LAND_SLOW * PLAYER_LAND_SLOW) {
+                    record->anim.next = ANIM_LAND;
+#else
                 if (njScalor(&motion->spd) < PLAYER_LAND_STILL) {
                     record->anim.next = ANIM_LAND_STILL;
                 } else if (njScalor(&motion->spd) < PLAYER_LAND_SLOW) {
                     record->anim.next = ANIM_LAND;
+#endif
                 } else {
                     record->anim.next = ANIM_LAND_FAST;
                     vibration_start(record->slot, LANDING_VIBRATION_POWER,
@@ -1830,10 +1856,20 @@ static void hunter_next_mode(struct task_work *work,
             } else if (player_test_stand(work, motion, record)) {
                 work->ang.x = motion->aim_x;
                 work->ang.z = motion->aim_z;
+#ifdef NONMATCHING
+                /* faster: compare squared magnitude without FSQRT */
+                if (njScalor2(&motion->spd) <
+                    PLAYER_LAND_STILL * PLAYER_LAND_STILL) {
+                    record->anim.next = ANIM_LAND_STILL;
+                } else if (njScalor2(&motion->spd) <
+                           PLAYER_LAND_SLOW * PLAYER_LAND_SLOW) {
+                    record->anim.next = ANIM_LAND;
+#else
                 if (njScalor(&motion->spd) < PLAYER_LAND_STILL) {
                     record->anim.next = ANIM_LAND_STILL;
                 } else if (njScalor(&motion->spd) < PLAYER_LAND_SLOW) {
                     record->anim.next = ANIM_LAND;
+#endif
                 } else {
                     record->anim.next = ANIM_LAND_FAST;
                     vibration_start(record->slot, LANDING_VIBRATION_POWER,
@@ -2499,7 +2535,13 @@ static void hunter_next_mode(struct task_work *work,
             record->anim.next = ANIM_WALK;
             break;
         }
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&motion->spd) <
+                record->consts.slide_speed * record->consts.slide_speed ||
+#else
         if (njScalor(&motion->spd) < record->consts.slide_speed ||
+#endif
             record->ball->up.y > PLAYER_SLIDE_LEVEL) {
             work->mode = PLAYER_MODE_STAND;
             record->mode_steps = 0;
@@ -2652,10 +2694,20 @@ static void hunter_next_mode(struct task_work *work,
             } else if (player_test_stand(work, motion, record)) {
                 work->ang.x = motion->aim_x;
                 work->ang.z = motion->aim_z;
+#ifdef NONMATCHING
+                /* faster: compare squared magnitude without FSQRT */
+                if (njScalor2(&motion->spd) <
+                    PLAYER_LAND_STILL * PLAYER_LAND_STILL) {
+                    record->anim.next = ANIM_LAND_STILL;
+                } else if (njScalor2(&motion->spd) <
+                           PLAYER_LAND_SLOW * PLAYER_LAND_SLOW) {
+                    record->anim.next = ANIM_LAND;
+#else
                 if (njScalor(&motion->spd) < PLAYER_LAND_STILL) {
                     record->anim.next = ANIM_LAND_STILL;
                 } else if (njScalor(&motion->spd) < PLAYER_LAND_SLOW) {
                     record->anim.next = ANIM_LAND;
+#endif
                 } else {
                     record->anim.next = ANIM_LAND_FAST;
                 }
@@ -2854,7 +2906,12 @@ static void hunter_next_mode(struct task_work *work,
         } else if (player_test_stand(work, motion, record)) {
             work->ang.x = motion->aim_x;
             work->ang.z = motion->aim_z;
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&motion->spd) < PLAYER_LAND_SLOW * PLAYER_LAND_SLOW) {
+#else
             if (njScalor(&motion->spd) < PLAYER_LAND_SLOW) {
+#endif
                 record->anim.next = ANIM_HOLD_STAND;
             } else {
                 record->anim.next = ANIM_HOLD_LAND_FAST;
@@ -2880,7 +2937,13 @@ static void hunter_next_mode(struct task_work *work,
             } else if (player_test_stand(work, motion, record)) {
                 work->ang.x = motion->aim_x;
                 work->ang.z = motion->aim_z;
+#ifdef NONMATCHING
+                /* faster: compare squared magnitude without FSQRT */
+                if (njScalor2(&motion->spd) <
+                    PLAYER_LAND_SLOW * PLAYER_LAND_SLOW) {
+#else
                 if (njScalor(&motion->spd) < PLAYER_LAND_SLOW) {
+#endif
                     record->anim.next = ANIM_HOLD_STAND;
                 } else {
                     record->anim.next = ANIM_HOLD_LAND_FAST;
@@ -2988,15 +3051,31 @@ static void hunter_next_mode(struct task_work *work,
                 work->ang.x = motion->aim_x;
                 work->ang.z = motion->aim_z;
                 if (work->flags & PLAYER_WORK_HOLDING) {
+#ifdef NONMATCHING
+                    /* faster: compare squared magnitude without FSQRT */
+                    if (njScalor2(&motion->spd) <
+                        PLAYER_LAND_SLOW * PLAYER_LAND_SLOW) {
+#else
                     if (njScalor(&motion->spd) < PLAYER_LAND_SLOW) {
+#endif
                         record->anim.next = ANIM_HOLD_STAND;
                     } else {
                         record->anim.next = ANIM_HOLD_LAND_FAST;
                     }
+#ifdef NONMATCHING
+                    /* faster: compare squared magnitude without FSQRT */
+                } else if (njScalor2(&motion->spd) <
+                           PLAYER_LAND_STILL * PLAYER_LAND_STILL) {
+                    record->anim.next = ANIM_LAND_STILL;
+                } else if (njScalor2(&motion->spd) <
+                           PLAYER_LAND_SLOW * PLAYER_LAND_SLOW) {
+                    record->anim.next = ANIM_LAND;
+#else
                 } else if (njScalor(&motion->spd) < PLAYER_LAND_STILL) {
                     record->anim.next = ANIM_LAND_STILL;
                 } else if (njScalor(&motion->spd) < PLAYER_LAND_SLOW) {
                     record->anim.next = ANIM_LAND;
+#endif
                 } else {
                     record->anim.next = ANIM_LAND_FAST;
                     vibration_start(record->slot, LANDING_VIBRATION_POWER,
@@ -3335,9 +3414,17 @@ void hunter_spin_afterimage(struct task_work *work, struct player *record,
         }
         njPushMatrix(&_nj_unit_matrix_);
         njTranslateEx(&work->pos);
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's fused turn about z, x and y, in the order of the
+         * calls below, from one batch of FSCAs and three FTRVs
+         * (test_zam.TurnedUnitMatrices) */
+        shz_xmtrx_rotate_zxy_u16((Uint16)work->ang.z, (Uint16)work->ang.x,
+                                 (Uint16)(HALF_TURN - work->ang.y));
+#else
         njRotateZ(NULL, work->ang.z);
         njRotateX(NULL, work->ang.x);
         njRotateY(NULL, HALF_TURN - work->ang.y);
+#endif
         njRotateY(NULL, spin);
         player_afterimage(object, NULL, hunter->by_character.hunter.texlist,
                           0.0F, NULL, record->slot);
@@ -3366,9 +3453,17 @@ static void hunter_afterimage(struct task_work *work, struct player *record,
         }
         njPushMatrix(&_nj_unit_matrix_);
         njTranslateEx(&work->pos);
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's fused turn about z, x and y, in the order of the
+         * calls below, from one batch of FSCAs and three FTRVs
+         * (test_zam.TurnedUnitMatrices) */
+        shz_xmtrx_rotate_zxy_u16((Uint16)work->ang.z, (Uint16)work->ang.x,
+                                 (Uint16)(HALF_TURN - work->ang.y));
+#else
         njRotateZ(NULL, work->ang.z);
         njRotateX(NULL, work->ang.x);
         njRotateY(NULL, HALF_TURN - work->ang.y);
+#endif
         player_afterimage(object, ANIM_MOTION(record, current),
                           hunter->by_character.hunter.texlist,
                           record->anim.frame, NULL, record->slot);
@@ -3539,8 +3634,22 @@ void knuckles_draw(struct task *task)
     }
     light_apply_player(record->slot);
     drawn_record = record;
+#ifdef NONMATCHING
+    /* faster: the view matrix in XMTRX is rigid, so invert it in place via
+     * SH4ZAM when a stack slot is free; fall back to in-memory inversion if
+     * the matrix stack is full so a failed push never pops the caller */
+    if (njPushMatrixEx()) {
+        shz_xmtrx_invert_rigid();
+        njGetMatrix(&view_to_world);
+        njPopMatrixEx();
+    } else {
+        njGetMatrix(&view_to_world);
+        njInvertMatrix(&view_to_world);
+    }
+#else
     njGetMatrix(&view_to_world);
     njInvertMatrix(&view_to_world);
+#endif
     njCnkSetMotionCallback(knuckles_node_callback);
     current = record->anim.current;
     /* @hack redundant: the test that the timer, a Uint16, is at least 0 */
@@ -3554,12 +3663,19 @@ void knuckles_draw(struct task *task)
             shape = work->collision->shapes;
             pos.x = pos.z = 0.0F;
             pos.y = -(record->consts.height * 0.5F);
+#ifdef NONMATCHING
+            /* the kernel turns by SH4ZAM in place of the matrix calls below.
+             * the drop is half the player's height, far below turn.h's 10^38 */
+            zam_vec3_turn_yxz(work->ang.x, -work->ang.y, work->ang.z, &pos.x,
+                              &center.x);
+#else
             njPushMatrix(&_nj_unit_matrix_);
             njRotateZ(NULL, work->ang.z);
             njRotateX(NULL, work->ang.x);
             njRotateY(NULL, -work->ang.y);
             njCalcVector(NULL, &pos, &center);
             njPopMatrixEx();
+#endif
             center.x += shape->center.x;
             center.y += shape->center.y;
             center.z += shape->center.z;
@@ -3572,10 +3688,21 @@ void knuckles_draw(struct task *task)
             case ANIM_GLIDE:
                 njRotateZ(NULL, work->ang.z);
                 njRotateX(NULL, work->ang.x);
+#ifdef NONMATCHING
+                /* players_put puts back the roll a split frame's first
+                 * picture eases, and the frame's own picture eases it from
+                 * there. so the first picture eases it by half a step
+                 * (engine/dc/port.h) */
+                hunter->by_character.hunter.glide_roll = angle_approach(
+                    hunter->by_character.hunter.glide_roll,
+                    -angle_difference(work->ang.y, motion->aim_y),
+                    present_first ? GLIDE_ROLL_STEP / 2 : GLIDE_ROLL_STEP);
+#else
                 hunter->by_character.hunter.glide_roll = angle_approach(
                     hunter->by_character.hunter.glide_roll,
                     -angle_difference(work->ang.y, motion->aim_y),
                     GLIDE_ROLL_STEP);
+#endif
                 njRotateY(NULL, HALF_TURN - work->ang.y);
                 njRotateX(NULL, hunter->by_character.hunter.glide_roll);
                 break;
@@ -3583,15 +3710,33 @@ void knuckles_draw(struct task *task)
                 rate = 1.0F - (record->anim.frame /
                                ANIM_MOTION(record, current)->nbFrame);
                 ang = hunter->by_character.hunter.glide_roll * rate;
+#ifdef NONMATCHING
+                /* faster: SH4ZAM's fused turn about y, x and z, in the order of
+                 * the calls below */
+                shz_xmtrx_rotate_yxz_u16(
+                    (Uint16)(HALF_TURN - work->ang.y), (Uint16)ang,
+                    (Uint16)(-(Angle)(acosf(record->ball->hit.normal.y) *
+                                      ANGLE_PER_RADIAN)));
+#else
                 njRotateY(NULL, HALF_TURN - work->ang.y);
                 njRotateX(NULL, ang);
                 njRotateZ(NULL, -(Angle)(acosf(record->ball->hit.normal.y) *
                                          ANGLE_PER_RADIAN));
+#endif
                 break;
             default:
+#ifdef NONMATCHING
+                /* faster: SH4ZAM's fused turn about z, x and y, in the order of
+                 * the calls below, from one batch of FSCAs and three FTRVs
+                 * (test_zam.TurnedUnitMatrices) */
+                shz_xmtrx_rotate_zxy_u16((Uint16)work->ang.z,
+                                         (Uint16)work->ang.x,
+                                         (Uint16)(HALF_TURN - work->ang.y));
+#else
                 njRotateZ(NULL, work->ang.z);
                 njRotateX(NULL, work->ang.x);
                 njRotateY(NULL, HALF_TURN - work->ang.y);
+#endif
                 break;
             }
         }
@@ -3881,8 +4026,22 @@ void rouge_draw(struct task *task)
     }
     light_apply_player(record->slot);
     drawn_record = record;
+#ifdef NONMATCHING
+    /* faster: the view matrix in XMTRX is rigid, so invert it in place via
+     * SH4ZAM when a stack slot is free; fall back to in-memory inversion if
+     * the matrix stack is full so a failed push never pops the caller */
+    if (njPushMatrixEx()) {
+        shz_xmtrx_invert_rigid();
+        njGetMatrix(&view_to_world);
+        njPopMatrixEx();
+    } else {
+        njGetMatrix(&view_to_world);
+        njInvertMatrix(&view_to_world);
+    }
+#else
     njGetMatrix(&view_to_world);
     njInvertMatrix(&view_to_world);
+#endif
     njCnkSetMotionCallback(rouge_node_callback);
     current = record->anim.current;
     /* @hack redundant: the test that the timer, a Uint16, is at least 0 */
@@ -3898,9 +4057,16 @@ void rouge_draw(struct task *task)
             pos.x = pos.z = 0.0F;
             pos.y = -(record->consts.height * 0.5F);
             njPushMatrix(&_nj_unit_matrix_);
+#ifdef NONMATCHING
+            /* faster: SH4ZAM's fused turn about z, x and y, in the order of the
+             * calls below, from one batch of FSCAs and three FTRVs */
+            shz_xmtrx_rotate_zxy_u16((Uint16)work->ang.z, (Uint16)work->ang.x,
+                                     (Uint16)(-work->ang.y));
+#else
             njRotateZ(NULL, work->ang.z);
             njRotateX(NULL, work->ang.x);
             rotate_y(NULL, -work->ang.y);
+#endif
             njCalcVector(NULL, &pos, &center);
             njPopMatrixEx();
             center.x += shape->center.x;
@@ -3915,10 +4081,21 @@ void rouge_draw(struct task *task)
             case ANIM_GLIDE:
                 njRotateZ(NULL, work->ang.z);
                 njRotateX(NULL, work->ang.x);
+#ifdef NONMATCHING
+                /* players_put puts back the roll a split frame's first
+                 * picture eases, and the frame's own picture eases it from
+                 * there. so the first picture eases it by half a step
+                 * (engine/dc/port.h) */
+                hunter->by_character.hunter.glide_roll = angle_approach(
+                    hunter->by_character.hunter.glide_roll,
+                    -angle_difference(work->ang.y, motion->aim_y),
+                    present_first ? GLIDE_ROLL_STEP / 2 : GLIDE_ROLL_STEP);
+#else
                 hunter->by_character.hunter.glide_roll = angle_approach(
                     hunter->by_character.hunter.glide_roll,
                     -angle_difference(work->ang.y, motion->aim_y),
                     GLIDE_ROLL_STEP);
+#endif
                 rotate_y(NULL, HALF_TURN - work->ang.y);
                 njRotateX(NULL, hunter->by_character.hunter.glide_roll);
                 break;
@@ -3926,15 +4103,32 @@ void rouge_draw(struct task *task)
                 rate = 1.0F - (record->anim.frame /
                                ANIM_MOTION(record, current)->nbFrame);
                 ang = hunter->by_character.hunter.glide_roll * rate;
+#ifdef NONMATCHING
+                /* faster: SH4ZAM's fused turn about y, x and z, in the order of
+                 * the calls below */
+                shz_xmtrx_rotate_yxz_u16(
+                    (Uint16)(HALF_TURN - work->ang.y), (Uint16)ang,
+                    (Uint16)(-(Angle)(acosf(record->ball->hit.normal.y) *
+                                      ANGLE_PER_RADIAN)));
+#else
                 rotate_y(NULL, HALF_TURN - work->ang.y);
                 njRotateX(NULL, ang);
                 njRotateZ(NULL, -(Angle)(acosf(record->ball->hit.normal.y) *
                                          ANGLE_PER_RADIAN));
+#endif
                 break;
             default:
+#ifdef NONMATCHING
+                /* faster: SH4ZAM's fused turn about z, x and y, in the order of
+                 * the calls below, from one batch of FSCAs and three FTRVs */
+                shz_xmtrx_rotate_zxy_u16((Uint16)work->ang.z,
+                                         (Uint16)work->ang.x,
+                                         (Uint16)(HALF_TURN - work->ang.y));
+#else
                 njRotateZ(NULL, work->ang.z);
                 njRotateX(NULL, work->ang.x);
                 rotate_y(NULL, HALF_TURN - work->ang.y);
+#endif
                 break;
             }
         }
@@ -5320,7 +5514,12 @@ static void hunter_place_held(struct task_work *work,
         down.x = record->unk_284.x + record->unk_290.x;
         down.y = record->unk_284.y + record->unk_290.y;
         down.z = record->unk_284.z + record->unk_290.z;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&down) == 0.0F) {
+#else
         if (njScalor(&down) == 0.0F) {
+#endif
             down.x = down.y = down.z = 0.0F;
         } else {
             njUnitVector(&down);
@@ -5739,11 +5938,28 @@ int hunter_probe_glide(struct task_work *work, struct player_motion *motion,
     /* @bug memory: reads through null for a work without a collision
      * record. the test of COLLISION_PUSHED at 0x8c082d7c lets it through, and
      * the read at 0x8c082e40 takes it */
+#ifdef NONMATCHING
+    /* faster: SH4ZAM's FSCA gives the sine and cosine at once; this side
+     * also repairs the null-collision read tagged above */
+    if (work->collision == NULL || work->collision->shapes == NULL) {
+        return HUNTER_PROBE_BLOCKED;
+    }
+    {
+        shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+        ball.pos.x =
+            work->collision->shapes->center.x + (ball.radius * sincos.cos);
+        ball.pos.y = work->collision->shapes->center.y;
+        ball.pos.z =
+            work->collision->shapes->center.z + (ball.radius * sincos.sin);
+    }
+#else
     ball.pos.x =
         work->collision->shapes->center.x + (ball.radius * njCos(work->ang.y));
     ball.pos.y = work->collision->shapes->center.y;
     ball.pos.z =
         work->collision->shapes->center.z + (ball.radius * njSin(work->ang.y));
+#endif
     ball.speed = motion->spd;
     polygon_collect_near(&ball);
     for (i = world_count, object = world_objects; i > 0; i--, object++) {
@@ -5999,6 +6215,25 @@ void hunter_set_shapes(struct task_work *work, struct player *record)
         SET_ATTACK(shapes, 0);
         SET_GUARD(shapes, HIGHEST_LEVEL);
         shapes[GLIDE_FRONT_SHAPE].flags &= ~SHAPE_OFF;
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            shapes[GLIDE_FRONT_SHAPE].center.x =
+                shapes->center.x + (sincos.cos * GLIDE_FRONT_REACH);
+            shapes[GLIDE_FRONT_SHAPE].center.y = shapes->center.y;
+            shapes[GLIDE_FRONT_SHAPE].center.z =
+                shapes->center.z + (sincos.sin * GLIDE_FRONT_REACH);
+            shapes[GLIDE_BACK_SHAPE].flags &= ~SHAPE_OFF;
+            shapes[GLIDE_BACK_SHAPE].center.x =
+                shapes->center.x - (sincos.cos * GLIDE_BACK_REACH);
+            shapes[GLIDE_BACK_SHAPE].center.y =
+                shapes->center.y - GLIDE_BACK_DROP;
+            shapes[GLIDE_BACK_SHAPE].center.z =
+                shapes->center.z - (sincos.sin * GLIDE_BACK_REACH);
+        }
+#else
         shapes[GLIDE_FRONT_SHAPE].center.x =
             shapes->center.x + (njCos(work->ang.y) * GLIDE_FRONT_REACH);
         shapes[GLIDE_FRONT_SHAPE].center.y = shapes->center.y;
@@ -6010,6 +6245,7 @@ void hunter_set_shapes(struct task_work *work, struct player *record)
         shapes[GLIDE_BACK_SHAPE].center.y = shapes->center.y - GLIDE_BACK_DROP;
         shapes[GLIDE_BACK_SHAPE].center.z =
             shapes->center.z - (njSin(work->ang.y) * GLIDE_BACK_REACH);
+#endif
         break;
     case ANIM_ATTACK_1:
     case ANIM_ATTACK_3:
@@ -6523,7 +6759,13 @@ static void hunter_earthflame_step(struct task *task)
                 record->confused_steps = EARTHFLAME_CONFUSION;
                 confu_stars_start(other);
             }
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+        } else if (njScalor2(&record->spd) < record->consts.running_speed *
+                                                 record->consts.running_speed) {
+#else
         } else if (njScalor(&record->spd) < record->consts.running_speed) {
+#endif
             if ((mode < PLAYER_MODE_HUNTER_DIG || mode > PLAYER_MODE_UNK_3F) &&
                 (mode < PLAYER_MODE_HUNTER_WALL_DIG ||
                  mode > PLAYER_MODE_UNK_43)) {
@@ -7397,7 +7639,12 @@ Bool hunter_test_bump(struct task_work *work, struct player_motion *motion,
                 work->flags &= ~PLAYER_WORK_ATTACK;
                 dir = motion->spd;
                 dir.y = 0.0F;
+#ifdef NONMATCHING
+                /* faster: compare squared magnitude without FSQRT */
+                if (njScalor2(&dir) > 0.0F) {
+#else
                 if (njScalor(&dir) > 0.0F) {
+#endif
                     njUnitVector(&dir);
                     player_face_along(record->slot, dir.x, 0.0F, dir.z);
                 } else {
@@ -7463,15 +7710,22 @@ struct hunt_choice {
  * hunt->voices keeps HEARD_PIECE(slot, piece) once the player in slot has
  * heard piece's. a taking clears them all, as it clears SEGA's. in a
  * two-player game, each screen shows its own player's gauges, each at its
- * piece's own place, and the beep goes by the nearer player.
+ * piece's own place, and the beep goes by the nearer player. a two-player
+ * game must hold both players, unchecked, as SEGA's radar and the game's
+ * other two-player arms take it to: the beep reads each player's work and
+ * record, and each screen's draw its camera's player's work.
  *
- * the hints keep to the current piece, and so does the bonus they earn */
+ * the hints stay SEGA's: hunt_next_hint gives the current piece's. a taking
+ * of any piece earns the bonus that the hunt's time and hints give, and
+ * starts the time again. so a piece taken before the current one scores by
+ * the current piece's hints, and leaves them counted for it */
 #define HEARD_PIECE(slot, piece) (HEARD_NEAR(slot) << ((piece) * GAME_PLAYERS))
 
 /* beep for the nearest piece not taken, and say each near voice due. the
  * beep sounds as SEGA's does: in STAGE_PLAY, outside a mini event, while the
- * stage isn't cleared. the voice of a one-player game waits for the same.
- * a two-player game's needs none of it, as SEGA's needs none */
+ * stage isn't cleared. the voice of a one-player game waits for the same,
+ * and comes within BEEP_NEAR or at it, as SEGA's does. a two-player game's
+ * needs none of it, and comes only short of BEEP_NEAR, as SEGA's does */
 static void hunt_sound_radar(struct hunt *hunt)
 {
     Bool playing = stage_get_mode() == STAGE_PLAY &&
@@ -7480,6 +7734,7 @@ static void hunt_sound_radar(struct hunt *hunt)
     int players = game_state.two_players != 0 ? GAME_PLAYERS : 1;
     Float nearest = BEEP_RANGE + 1.0F;
     Float dist;
+    Bool near;
     int every;
     int slot;
     int piece;
@@ -7494,8 +7749,12 @@ static void hunt_sound_radar(struct hunt *hunt)
             if (dist < nearest) {
                 nearest = dist;
             }
-            if (dist < BEEP_NEAR &&
-                !(hunt->voices & HEARD_PIECE(slot, piece)) &&
+            if (players == GAME_PLAYERS) {
+                near = dist < BEEP_NEAR;
+            } else {
+                near = dist <= BEEP_NEAR;
+            }
+            if (near && !(hunt->voices & HEARD_PIECE(slot, piece)) &&
                 (playing || players == GAME_PLAYERS)) {
                 switch (player_records[slot]->kind) {
                 case PLAYER_KNUCKLES:

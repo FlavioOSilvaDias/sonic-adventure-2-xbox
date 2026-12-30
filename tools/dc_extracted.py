@@ -1,37 +1,15 @@
-"""Build a GDI from the Japanese extraction and verify every file in the completed data track.
-
-Run it from the root, where it reads SHA256SUMS and config/jp-disc.sha256.
-"""
+"""Build a GDI from an extracted retail disc and verify the finished data track."""
 
 import argparse
 import hashlib
 from pathlib import Path
-import re
 
-from config import fail, rows
+from config import fail
 from dc_iso import HIGH, SECTOR, write_disc
-from dc_manifest import DIGEST, replacements
-from disc import disc_map, receipt, retail_hashes, sha256, staged_disc
-
-
-CATALOG = Path('config/jp-disc.sha256')
-# ISO paths in the Japanese file inventory have a single extension and use
-# uppercase ASCII. Require this spelling before looking up a host file.
-DISC_PATH = re.compile(r'(?:[A-Z0-9_]+/)*[A-Z0-9_]+\.[A-Z0-9]+')
-
-
-def inventory(path):
-    expected = {}
-    for where, fields in rows(path):
-        if len(fields) != 2 or not DIGEST.fullmatch(fields[0]) or not DISC_PATH.fullmatch(fields[1]):
-            raise ValueError(f'{where}: expected SHA256 DISC_PATH')
-        digest, name = fields
-        if name in expected:
-            raise ValueError(f'{where}: duplicate disc file {name}')
-        expected[name] = digest
-    if 'IP.BIN' not in expected:
-        raise ValueError(f'{path}: missing bootstrap IP.BIN')
-    return expected
+from dc_manifest import replacements
+from disc import (BOOTSTRAP, CATALOG, DISC_PATH, check_inputs, check_rooms, disc_map, foreign, inventory, receipt,
+                  retail_hashes, sha256, staged_disc)
+import regions
 
 
 def verify_track(directory, extents, expected, bootstrap):
@@ -59,45 +37,80 @@ def verify_track(directory, extents, expected, bootstrap):
     return mapped
 
 
-def build(manifest, original, out):
+def additions_of(directory, catalog):
+    """The files under directory, each by its path there, which is its path on the disc, as a dict of those paths to
+    the files. Each must be a disc path none of catalog's names is, whatever their case."""
+    if not directory.is_dir():
+        raise ValueError(f'{directory}: missing additions directory')
+    held = {name.upper() for name in catalog}
+    added = {}
+    for path in sorted(directory.rglob('*')):
+        if path.is_dir() and not path.is_symlink():
+            continue
+        name = path.relative_to(directory).as_posix()
+        if not path.is_file():
+            raise ValueError(f'{path}: not a file the disc can hold')
+        if not DISC_PATH.fullmatch(name):
+            raise ValueError(f'{path}: {name} is not a disc path, such as SONIC2/EVENT/E0105.SQF')
+        if name.upper() in held:
+            raise ValueError(f'{path}: the disc holds {name} already')
+        added[name] = path
+    return added
+
+
+def build(manifest, original, out, region=regions.DEFAULT, additions=None):
+    """Build out's GDI from original's extraction with the manifest's programs in place of the disc's own, and with
+    the files under additions, each at its path there, beside them."""
+    check_inputs(out, manifest, original, *([additions] if additions else []))
     manifest_hash = sha256(manifest)
     products = replacements(manifest)
-    retail = retail_hashes()
-    catalog_hash = sha256(CATALOG)
-    expected = inventory(CATALOG)
+    check_inputs(out, *(source for source, _ in products.values()))
+    retail = retail_hashes(region)
+    listing = regions.catalog(region)
+    catalog_hash = sha256(listing)
+    expected = inventory(listing)
     if products.keys() != retail.keys() or any(expected.get(name) != digest for name, digest in retail.items()):
-        raise ValueError('program inventory differs between the manifest, SHA256SUMS and Japanese disc catalog')
+        raise ValueError(f'program inventory differs between the manifest, SHA256SUMS and the disc catalog, {listing}')
     files = {name: original / name for name in expected}
+    # Read one extra byte to catch oversized bootstraps. Check the region
+    # before reporting files absent from this release.
+    if not files[BOOTSTRAP].is_file():
+        raise ValueError(f'{files[BOOTSTRAP]}: missing from the extraction, whose bootstrap it holds')
+    with files[BOOTSTRAP].open('rb') as stream:
+        bootstrap = stream.read(16 * SECTOR + 1)
+    bootstrap_hash = hashlib.sha256(bootstrap).hexdigest()
+    if bootstrap_hash != expected[BOOTSTRAP]:
+        raise foreign(files[BOOTSTRAP], bootstrap_hash, listing, region)
     for name, path in files.items():
         if not path.is_file():
-            raise ValueError(f'{path}: missing Japanese disc file')
-    if out.resolve() == original.resolve() or out.resolve() in original.resolve().parents:
-        raise ValueError(f'{out}: destination contains the original disc files')
+            raise ValueError(f'{path}: missing file of the disc of {regions.described(region)}')
+    check_inputs(out, *files.values())
     # The copied files are checked as they are written. Check the originals of
     # the programs separately, since their replacements supply those sectors.
     for name, (source, digest) in products.items():
         if sha256(files[name]) != retail[name]:
-            raise ValueError(f'{files[name]}: differs from the original Japanese program')
+            raise ValueError(f'{files[name]}: differs from the original program of {regions.described(region)}')
         files[name] = source
         expected[name] = digest
-    # A bootstrap fills 16 sectors. One byte more is enough for the digest to
-    # refuse a larger file without reading it whole.
-    with files['IP.BIN'].open('rb') as stream:
-        bootstrap = stream.read(16 * SECTOR + 1)
-    bootstrap_hash = hashlib.sha256(bootstrap).hexdigest()
-    if bootstrap_hash != expected['IP.BIN']:
-        raise ValueError(f'{files["IP.BIN"]}: bootstrap differs from the Japanese inventory')
+    check_rooms(original)
+    count = len(expected)
+    added = additions_of(additions, expected) if additions else {}
+    check_inputs(out, *added.values())
+    for name, path in added.items():
+        files[name] = path
+        expected[name] = sha256(path)
     with staged_disc(out) as staged:
         staged.mkdir()
         extents = write_disc(staged, files, expected, bootstrap)
         mapped = verify_track(staged, extents, expected, bootstrap)
         if sha256(manifest) != manifest_hash:
             raise ValueError(f'{manifest}: changed during the disc build')
-        if sha256(CATALOG) != catalog_hash:
-            raise ValueError(f'{CATALOG}: changed during the disc build')
+        if sha256(listing) != catalog_hash:
+            raise ValueError(f'{listing}: changed during the disc build')
         programs = {name: digest for name, (_, digest) in products.items()}
-        source = {'catalog_sha256': catalog_hash, 'file_count': len(expected), 'bootstrap_sha256': bootstrap_hash}
-        receipt(staged, staged / 'disc.gdi', manifest_hash, mapped, programs, 'extracted', source)
+        source = {'catalog_sha256': catalog_hash, 'file_count': count, 'bootstrap_sha256': bootstrap_hash}
+        receipt(staged, staged / 'disc.gdi', manifest_hash, mapped, programs, 'extracted', source, region,
+                {name: expected[name] for name in added})
 
 
 def main(argv=None):
@@ -105,9 +118,17 @@ def main(argv=None):
     parser.add_argument('manifest', type=Path)
     parser.add_argument('directory', type=Path, help='extracted retail disc including IP.BIN')
     parser.add_argument('output', type=Path)
+    parser.add_argument('--region', default=regions.DEFAULT, help="the release the extraction is of, jp unless given")
+    parser.add_argument('--additions', type=Path,
+                        help='a directory of files the disc holds beside its own, each at its path there')
+    parser.add_argument('--inventory', type=Path, help='expected contents of the additions directory')
     args = parser.parse_args(argv)
     try:
-        build(args.manifest, args.directory, args.output)
+        if args.inventory:
+            from sequence_flows import inventory as flow_inventory
+            if not args.additions or flow_inventory(args.additions) != args.inventory.read_bytes():
+                raise ValueError(f'{args.inventory}: sequence files changed or missing, remove this inventory to rebuild')
+        build(args.manifest, args.directory, args.output, args.region, args.additions)
     except (OSError, ValueError) as error:
         fail(error)
 

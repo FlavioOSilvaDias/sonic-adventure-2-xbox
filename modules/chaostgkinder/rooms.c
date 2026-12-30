@@ -231,8 +231,17 @@ static void load_room(struct task *task)
     world_land_stop();
     land = room->land;
     if (land) {
+#ifdef NONMATCHING
+        if (!world_land_start(land)) {
+            return;
+        }
+        /* Only compile after startup. The demo workspace ends at MESSAGE_AREA.
+         */
+        world_build_chao_land(land, (Uint32)LAND_BUILD_AREA);
+#else
         world_land_start(land);
         world_build_land(land, (Uint32)LAND_BUILD_AREA);
+#endif
     }
     if (room->player_active) {
         if (room_flags & PLAYER_PAUSED) {
