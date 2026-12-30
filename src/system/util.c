@@ -13,6 +13,11 @@
 #include "system/angle.h"
 #include "system/task.h"
 #include "system/util.h"
+#ifdef NONMATCHING
+/* zam_vec3_turn_yxz, by which this side turns world_sweep_ball's up axis. it
+ * turns a unit vector, so it comes near the shipped floats, as turn.h says */
+#include "engine/dc/turn.h"
+#endif
 
 #define TREE_NODES 32
 
@@ -253,7 +258,13 @@ static void points_blend_sine(Float *from, Float *to, Float *out, Float blend,
                               Uint32 count);
 static NJS_OBJECT *tree_find_node(NJS_OBJECT *node, NJS_OBJECT *object,
                                   int *count);
+#ifdef NONMATCHING
+/* this side passes the current node directly so a null nodes array counts the
+ * tree without reading through null */
+static int tree_collect_nodes(NJS_OBJECT *node, NJS_OBJECT **nodes, int *count);
+#else
 static int tree_collect_nodes(NJS_OBJECT **nodes, int *count);
+#endif
 static void jiggle_bend(Float *from, Float *to, struct jiggle *jiggle,
                         Float curl);
 static void jiggle_ease(Float *to, Float *target, struct jiggle *jiggle,
@@ -312,6 +323,31 @@ Angle angle_distance(Angle from, Angle to)
 
 Angle angle_unwrap(Angle from, Angle to)
 {
+#ifdef NONMATCHING
+    /* faster: shortest signed 16-bit delta directly for normalized 16-bit
+     * angles; preserve the loop for multi-turn inputs */
+    Angle difference;
+    Angle unwrapped;
+
+    if ((((Uint32)from | (Uint32)to) & ~(Uint32)(FULL_TURN - 1)) == 0U) {
+        return from + (Sint16)(to - from);
+    }
+    difference = angle_difference(from, to);
+    if (difference > 0) {
+        unwrapped = to;
+        while (from > unwrapped) {
+            unwrapped += FULL_TURN;
+        }
+    } else if (difference < 0) {
+        unwrapped = to;
+        while (from < unwrapped) {
+            unwrapped -= FULL_TURN;
+        }
+    } else {
+        unwrapped = from;
+    }
+    return unwrapped;
+#else
     Angle difference;
     Angle unwrapped;
 
@@ -330,6 +366,7 @@ Angle angle_unwrap(Angle from, Angle to)
         unwrapped = from;
     }
     return unwrapped;
+#endif
 }
 
 Angle vector_angle(NJS_VECTOR *first, NJS_VECTOR *second, NJS_VECTOR *axis)
@@ -346,10 +383,20 @@ Angle vector_angle(NJS_VECTOR *first, NJS_VECTOR *second, NJS_VECTOR *axis)
         return 0;
     } else {
         angle = NJM_RAD_ANG(acosf(cosine));
+#ifdef NONMATCHING
+        /* faster: skip the cross product when the caller passes no axis */
+        if (axis != NULL) {
+            njOuterProduct(first, second, &cross);
+            if (njInnerProduct(axis, &cross) < 0.0F) {
+                angle = FULL_TURN - angle;
+            }
+        }
+#else
         njOuterProduct(first, second, &cross);
         if (axis != NULL && njInnerProduct(axis, &cross) < 0.0F) {
             angle = FULL_TURN - angle;
         }
+#endif
         return angle;
     }
 }
@@ -358,14 +405,33 @@ Bool work_on_screen(struct task_work *work)
 {
     NJS_POINT2 point;
     Float margin;
+#ifdef NONMATCHING
+    /* faster: drop redundant matrix push/pop (njProjectScreen only reads
+     * XMTRX), compute margin directly via shz_inv_sqrtf_fsrra(dist_sq) without
+     * FSQRT or FDIV, and compare point.x against [-margin, SCREEN_WIDTH +
+     * margin] directly without the second division; preserves the tag's
+     * squared-distance margin when dist_sq < 0.025F */
+    Float dist_sq;
+
+    njProjectScreen(NULL, &work->pos, &point);
+    dist_sq = shz_vec3_distance_sqr(shz_vec3_deref(&camera_task_work->pos.x),
+                                    shz_vec3_deref(&work->pos.x));
+    if (dist_sq >= 0.025F) {
+        margin = MARGIN_REACH * shz_inv_sqrtf_fsrra(dist_sq);
+    } else {
+        margin = dist_sq;
+    }
+    if (point.x < -margin || point.x > SCREEN_WIDTH + margin) {
+        return FALSE;
+    }
+    if ((SCREEN_MIDDLE_Y - point.y) * (SCREEN_MIDDLE_Y - point.y) <
+        (margin + SCREEN_MIDDLE_Y) * (margin + SCREEN_MIDDLE_Y)) {
+        return TRUE;
+    }
+    return FALSE;
+#else
     Float distance;
     Float across;
-#ifdef NONMATCHING
-    /* the differences this side squares for the distance the tag below keeps */
-    Float dx;
-    Float dy;
-    Float dz;
-#endif
 
     njPushMatrix(NULL);
     njProjectScreen(NULL, &work->pos, &point);
@@ -374,14 +440,6 @@ Bool work_on_screen(struct task_work *work)
     /* @bug uninitialized: at a distance of 0 the BT at 0x8c02d4b8 skips the
      * division that sets margin. the FADD at 0x8c02d4ca then reads FR4 as
      * njDistanceP2P left it: the squared distance, which is below 0.025 */
-#ifdef NONMATCHING
-    /* this side keeps the tag's value, the squared distance. it sums it as
-     * njDistanceP2P's FMUL and two FMACs do, from dy's square */
-    dx = camera_task_work->pos.x - work->pos.x;
-    dy = camera_task_work->pos.y - work->pos.y;
-    dz = camera_task_work->pos.z - work->pos.z;
-    margin = __builtin_fmaf(dz, dz, __builtin_fmaf(dx, dx, dy * dy));
-#endif
     /* NOLINTNEXTLINE(clang-diagnostic-sometimes-uninitialized) */
     if (distance != 0.0F) {
         margin = MARGIN_REACH / distance;
@@ -395,6 +453,7 @@ Bool work_on_screen(struct task_work *work)
         return TRUE;
     }
     return FALSE;
+#endif
 }
 
 void model_blend(NJS_CNK_MODEL *from, NJS_CNK_MODEL *to, NJS_CNK_MODEL *out,
@@ -417,8 +476,34 @@ void model_blend(NJS_CNK_MODEL *from, NJS_CNK_MODEL *to, NJS_CNK_MODEL *out,
     points_blend_sine(source, toward, dest, blend, count);
 }
 
+#ifdef NONMATCHING
+/* each vertex's point from toward to by blend, by SH4ZAM's lerp, which doesn't
+ * keep the console's bits. the normals stay as they are */
+static void points_lerp(const Float *from, const Float *to, Float *out,
+                        Float blend, Uint32 count)
+{
+    Uint32 i;
+
+    for (i = 0; i < count; i++) {
+        shz_vec3_t point =
+            shz_vec3_lerp(shz_vec3_deref(from), shz_vec3_deref(to), blend);
+
+        out[0] = point.x;
+        out[1] = point.y;
+        out[2] = point.z;
+        from += VERTEX_FLOATS;
+        to += VERTEX_FLOATS;
+        out += VERTEX_FLOATS;
+    }
+}
+#endif
+
 void points_blend(Float *from, Float *to, Float *out, Float blend, Uint32 count)
 {
+#ifdef NONMATCHING
+    /* faster: points_lerp blends each point by SH4ZAM's */
+    points_lerp(from, to, out, blend, count);
+#else
     Uint32 i;
     Float keep = 1.0F - blend;
 
@@ -430,11 +515,16 @@ void points_blend(Float *from, Float *to, Float *out, Float blend, Uint32 count)
         to += NORMAL_FLOATS;
         out += NORMAL_FLOATS;
     }
+#endif
 }
 
 static void points_blend_sine(Float *from, Float *to, Float *out, Float blend,
                               Uint32 count)
 {
+#ifdef NONMATCHING
+    /* faster: points_lerp blends each point by SH4ZAM's */
+    points_lerp(from, to, out, njSin((Angle)(blend * QUARTER_TURN)), count);
+#else
     Uint32 i;
     Float keep;
 
@@ -448,11 +538,16 @@ static void points_blend_sine(Float *from, Float *to, Float *out, Float blend,
         to += NORMAL_FLOATS;
         out += NORMAL_FLOATS;
     }
+#endif
 }
 
 void points_blend_square(Float *from, Float *to, Float *out, Float blend,
                          Uint32 count)
 {
+#ifdef NONMATCHING
+    /* faster: points_lerp blends each point by SH4ZAM's */
+    points_lerp(from, to, out, blend * blend, count);
+#else
     Uint32 i;
     Float keep;
 
@@ -466,6 +561,7 @@ void points_blend_square(Float *from, Float *to, Float *out, Float blend,
         to += NORMAL_FLOATS;
         out += NORMAL_FLOATS;
     }
+#endif
 }
 
 int tree_node_index(NJS_OBJECT *root, NJS_OBJECT *object)
@@ -517,7 +613,17 @@ Float float_wrap(Float value, Float period)
     if (period == 0.0F) {
         return 0.0F;
     }
+#ifdef NONMATCHING
+    /* faster: SH4ZAM's shz_wrapf wraps positive periods into [0, period) via
+     * FSRRA reduction without FDIV; negative periods keep the original
+     * (period, 0] formula */
+    if (period > 0.0F) {
+        return shz_wrapf(value, 0.0F, period);
+    }
     return value - (floorf(value / period) * period);
+#else
+    return value - (floorf(value / period) * period);
+#endif
 }
 
 int tree_list_nodes(NJS_OBJECT *root, NJS_OBJECT **nodes)
@@ -528,6 +634,37 @@ int tree_list_nodes(NJS_OBJECT *root, NJS_OBJECT **nodes)
     if (nodes != NULL) {
         nodes[count] = root;
     }
+#ifdef NONMATCHING
+    /* this side passes root directly so a null nodes array doesn't read
+     * through null */
+    return tree_collect_nodes(root, nodes, &count);
+}
+
+/* list the walk from node into the entries after *count, and return the new
+ * *count. this side passes node directly so a null nodes counts the tree
+ * without reading through null (repaired from the bug tagged below) */
+static int tree_collect_nodes(NJS_OBJECT *node, NJS_OBJECT **nodes, int *count)
+{
+    NJS_OBJECT *next;
+
+    (*count)++;
+    next = node->child;
+    if (next != NULL) {
+        if (nodes != NULL) {
+            nodes[*count] = next;
+        }
+        tree_collect_nodes(next, nodes, count);
+    }
+    next = node->sibling;
+    if (next != NULL) {
+        if (nodes != NULL) {
+            nodes[*count] = next;
+        }
+        tree_collect_nodes(next, nodes, count);
+    }
+    return *count;
+}
+#else
     return tree_collect_nodes(nodes, &count);
 }
 
@@ -560,6 +697,7 @@ static int tree_collect_nodes(NJS_OBJECT **nodes, int *count)
     }
     return *count;
 }
+#endif
 
 void vector_get_angles(NJS_VECTOR *dir, NJS_VECTOR *from, Angle angles[3])
 {
@@ -677,12 +815,17 @@ int world_sweep_ball(NJS_POINT3 *pos, NJS_VECTOR *speed, struct angles *ang,
         unit_y.x = 0.0F;
         unit_y.y = 1.0F;
         unit_y.z = 0.0F;
+#ifdef NONMATCHING
+        /* the kernel turns by SH4ZAM in place of the matrix calls below */
+        zam_vec3_turn_yxz(ang->x, ang->y, ang->z, &unit_y.x, &up.x);
+#else
         njPushMatrix(&_nj_unit_matrix_);
         njRotateZ(NULL, ang->z);
         njRotateX(NULL, ang->x);
         njRotateY(NULL, ang->y);
         njCalcVector(NULL, &unit_y, &up);
         njPopMatrix(1);
+#endif
         ball->up = up;
     }
     ball->pos = *pos;
@@ -748,10 +891,20 @@ int world_sweep_ball(NJS_POINT3 *pos, NJS_VECTOR *speed, struct angles *ang,
             moved.z = ball->hit.pos.z - pos->z;
             if (result == 0) {
                 best = hit;
+#ifdef NONMATCHING
+                /* faster: compare squared distances without FSQRT */
+                nearest = njScalor2(&moved);
+#else
                 nearest = njScalor(&moved);
+#endif
                 offset = turn;
             } else {
+#ifdef NONMATCHING
+                /* faster: compare squared distances without FSQRT */
+                distance = njScalor2(&moved);
+#else
                 distance = njScalor(&moved);
+#endif
                 if (nearest > distance) {
                     best = hit;
                     nearest = distance;
@@ -1137,6 +1290,19 @@ void jiggle_free(struct jiggle *jiggle)
         syFree(jiggle);
     }
 }
+#ifdef NONMATCHING
+
+/* njSin(bend), and the magnitude of njCos(bend) into *cosine, by one FSCA,
+ * SH4ZAM's. its sine and cosine are the floats njSin's and njCos's FSCAs
+ * give, since each reads the angle's low 16 bits */
+static inline Float bend_pair(Angle bend, Float *cosine)
+{
+    shz_sincos_t pair = shz_sincosu16((Uint16)bend);
+
+    *cosine = _builtin_fabsf(pair.cos);
+    return pair.sin;
+}
+#endif
 
 void jiggle_step(struct jiggle *jiggle)
 {
@@ -1216,6 +1382,10 @@ void jiggle_step(struct jiggle *jiggle)
         int count;
         Angle angle;
         Angle phase;
+#ifdef NONMATCHING
+        /* a point's sine, which this side takes once */
+        Float wave;
+#endif
 
         phase = jiggle->phase;
         jiggle->phase += WAVE_STEP(jiggle->phase_step);
@@ -1226,17 +1396,33 @@ void jiggle_step(struct jiggle *jiggle)
             y = *from++;
             z = *from++;
             from += NORMAL_FLOATS;
+#ifdef NONMATCHING
+            /* faster: the sine taken once, where the matching side takes it
+             * again below for a point under SWAY_BELOW */
+            wave = njSin((angle * y) + phase);
+            scale = (wave * (1.0F - base)) + base;
+#else
             scale = (njSin((angle * y) + phase) * (1.0F - base)) + base;
+#endif
             *to = scale * x;
             to++;
             if (y < SWAY_BELOW) {
                 *to = y;
                 to++;
+#ifdef NONMATCHING
+                /* wave, the sine of the angle the matching side takes again */
+                if (x > 0.0F) {
+                    *to = z + wave;
+                } else {
+                    *to = z - wave;
+                }
+#else
                 if (x > 0.0F) {
                     *to = z + njSin((angle * y) + phase);
                 } else {
                     *to = z - njSin((angle * y) + phase);
                 }
+#endif
             } else {
                 *to = scale * y;
                 to++;
@@ -1426,6 +1612,13 @@ void jiggle_step(struct jiggle *jiggle)
         }
         amount = njSin(phase) * size;
         bend = NJM_RAD_ANG(atanf(amount * SWING_UP_SLOPE));
+#ifdef NONMATCHING
+        /* faster: bend_pair takes each angle's sine and cosine by one FSCA */
+        s1 = bend_pair(bend >> 2, &c1);
+        s2 = bend_pair(bend >> 1, &c2);
+        s3 = bend_pair(bend, &c3);
+        s4 = bend_pair(LAST_BEND(bend), &c4);
+#else
         s1 = njSin(bend >> 2);
         s2 = njSin(bend >> 1);
         s3 = njSin(bend);
@@ -1434,6 +1627,7 @@ void jiggle_step(struct jiggle *jiggle)
         c2 = _builtin_fabsf(njCos(bend >> 1));
         c3 = _builtin_fabsf(njCos(bend));
         c4 = _builtin_fabsf(njCos(LAST_BEND(bend)));
+#endif
         /* @hack spelling: amount set in each arm, where one store after the
          * test would do */
         if (jiggle->by_kind.steps <= 0) {
@@ -1537,23 +1731,43 @@ void jiggle_step(struct jiggle *jiggle)
         phase = jiggle->phase;
         swing = njSin(phase);
         bend = NJM_RAD_ANG(atanf(swing * FLUTTER_SLOPE));
+#ifdef NONMATCHING
+        /* faster: bend_pair takes the sine and cosine by one FSCA */
+        s1 = bend_pair(bend, &c1);
+#else
         s1 = njSin(bend);
         c1 = _builtin_fabsf(njCos(bend));
+#endif
         phase -= FLUTTER_LAG;
         swing = njSin(phase);
         bend = NJM_RAD_ANG(atanf(swing * FLUTTER_SLOPE));
+#ifdef NONMATCHING
+        /* faster: bend_pair takes the sine and cosine by one FSCA */
+        s2 = bend_pair(bend, &c2);
+#else
         s2 = njSin(bend);
         c2 = _builtin_fabsf(njCos(bend));
+#endif
         phase -= FLUTTER_LAG;
         swing = njSin(phase);
         bend = NJM_RAD_ANG(atanf(swing * FLUTTER_SLOPE));
+#ifdef NONMATCHING
+        /* faster: bend_pair takes the sine and cosine by one FSCA */
+        s3 = bend_pair(bend, &c3);
+#else
         s3 = njSin(bend);
         c3 = _builtin_fabsf(njCos(bend));
+#endif
         phase -= FLUTTER_LAG;
         swing = njSin(phase);
         bend = NJM_RAD_ANG(atanf(swing * FLUTTER_SLOPE));
+#ifdef NONMATCHING
+        /* faster: bend_pair takes the sine and cosine by one FSCA */
+        s4 = bend_pair(bend, &c4);
+#else
         s4 = njSin(bend);
         c4 = _builtin_fabsf(njCos(bend));
+#endif
         for (count = jiggle->vertex_count; count > 0; count--) {
             x = *from++;
             y = *from++;
@@ -1662,6 +1876,13 @@ void jiggle_step(struct jiggle *jiggle)
         }
         swing = njSin(phase) * size;
         bend = NJM_RAD_ANG(atanf(swing * SWING_DOWN_SLOPE));
+#ifdef NONMATCHING
+        /* faster: bend_pair takes each angle's sine and cosine by one FSCA */
+        s1 = bend_pair(bend >> 2, &c1);
+        s2 = bend_pair(bend >> 1, &c2);
+        s3 = bend_pair(bend, &c3);
+        s4 = bend_pair(LAST_BEND(bend), &c4);
+#else
         s1 = njSin(bend >> 2);
         s2 = njSin(bend >> 1);
         s3 = njSin(bend);
@@ -1670,6 +1891,7 @@ void jiggle_step(struct jiggle *jiggle)
         c2 = _builtin_fabsf(njCos(bend >> 1));
         c3 = _builtin_fabsf(njCos(bend));
         c4 = _builtin_fabsf(njCos(LAST_BEND(bend)));
+#endif
         for (count = jiggle->vertex_count; count > 0; count--) {
             x = *from++;
             y = *from++;
@@ -1765,6 +1987,13 @@ void jiggle_step(struct jiggle *jiggle)
         }
         amount = njSin(phase) * size;
         bend = NJM_RAD_ANG(atanf(amount * SWING_X_SLOPE));
+#ifdef NONMATCHING
+        /* faster: bend_pair takes each angle's sine and cosine by one FSCA */
+        s1 = bend_pair(bend >> 2, &c1);
+        s2 = bend_pair(bend >> 1, &c2);
+        s3 = bend_pair(bend, &c3);
+        s4 = bend_pair(LAST_BEND(bend), &c4);
+#else
         s1 = njSin(bend >> 2);
         s2 = njSin(bend >> 1);
         s3 = njSin(bend);
@@ -1773,6 +2002,7 @@ void jiggle_step(struct jiggle *jiggle)
         c2 = _builtin_fabsf(njCos(bend >> 1));
         c3 = _builtin_fabsf(njCos(bend));
         c4 = _builtin_fabsf(njCos(LAST_BEND(bend)));
+#endif
         if (jiggle->by_kind.steps <= 0) {
             jiggle->by_kind.steps = 0;
             amount = SWING_KEEP_AFTER;
@@ -1886,6 +2116,13 @@ void jiggle_step(struct jiggle *jiggle)
         }
         amount = njSin(phase) * size;
         bend = NJM_RAD_ANG(atanf(amount * SWING_XZ_SLOPE));
+#ifdef NONMATCHING
+        /* faster: bend_pair takes each angle's sine and cosine by one FSCA */
+        s1 = bend_pair(bend >> 2, &c1);
+        s2 = bend_pair(bend >> 1, &c2);
+        s3 = bend_pair(bend, &c3);
+        s4 = bend_pair(LAST_BEND(bend), &c4);
+#else
         s1 = njSin(bend >> 2);
         s2 = njSin(bend >> 1);
         s3 = njSin(bend);
@@ -1894,6 +2131,7 @@ void jiggle_step(struct jiggle *jiggle)
         c2 = _builtin_fabsf(njCos(bend >> 1));
         c3 = _builtin_fabsf(njCos(bend));
         c4 = _builtin_fabsf(njCos(LAST_BEND(bend)));
+#endif
         p1 = s1 * 1.6F;
         p2 = s2 * (2.3F - 1.6F);
         p3 = s3 * (3.0F - 2.3F);
@@ -2017,6 +2255,10 @@ static void jiggle_bend(Float *from, Float *to, struct jiggle *jiggle,
     Float cosine;
     Float half_sine;
     Float half_cosine;
+#ifdef NONMATCHING
+    /* an angle's sine and cosine, which one FSCA gives this side */
+    shz_sincos_t pair;
+#endif
     Float x;
     Float y;
     Float z;
@@ -2040,6 +2282,64 @@ static void jiggle_bend(Float *from, Float *to, struct jiggle *jiggle,
     count = jiggle->vertex_count;
     split = lower_arc + base;
     rest = lower - lower_arc;
+#ifdef NONMATCHING
+    /* faster: hoist arc reciprocals * HALF_TURN, half-lengths, curl scales and
+     * the phase < HALF_TURN sign out of the per-vertex loop */
+    {
+        Float inv_lower =
+            lower_arc != 0.0F ? shz_invf_fsrra(lower_arc) * HALF_TURN : 0.0F;
+        Float inv_upper =
+            upper_arc != 0.0F ? shz_invf_fsrra(upper_arc) * HALF_TURN : 0.0F;
+        Float phase_sign = phase < HALF_TURN ? 1.0F : -1.0F;
+        Float lower_half = lower * 0.5F;
+        Float upper_half = upper * 0.5F;
+        Float lower_across = curl * lower_half * phase_sign;
+        Float upper_across = curl * upper_half * phase_sign;
+
+        for (; count > 0; count--) {
+            x = *from++;
+            y = *from++;
+            z = *from++;
+            from += NORMAL_FLOATS;
+            if (y < 0.0F) {
+                across = 0.0F;
+                along = y;
+            } else if (y < split) {
+                if (lower_arc != 0.0F) {
+                    angle = (int)(y * inv_lower);
+                    pair = shz_sincosu16((Uint16)angle);
+                    across = lower_across * pair.sin;
+                    along = (1.0F - pair.cos) * lower_half;
+                    angle = (angle + QUARTER_TURN) >> 1;
+                    pair = shz_sincosu16((Uint16)angle);
+                    along -= phase_sign * pair.sin * pair.cos * x * 2.0F;
+                    across -= pair.cos * pair.cos * x * 2.0F;
+                } else {
+                    along = y;
+                    across = 0.0F;
+                }
+            } else {
+                if (upper_arc != 0.0F) {
+                    angle = FULL_TURN - (int)((y - lower_arc) * inv_upper);
+                    pair = shz_sincosu16((Uint16)angle);
+                    across = upper_across * pair.sin;
+                    along = ((1.0F - pair.cos) * upper_half) + lower;
+                    angle = (QUARTER_TURN - angle) >> 1;
+                    pair = shz_sincosu16((Uint16)angle);
+                    along += phase_sign * pair.sin * pair.cos * x * 2.0F;
+                    across -= pair.cos * pair.cos * x * 2.0F;
+                } else {
+                    across = 0.0F;
+                    along = rest + y;
+                }
+            }
+            *to++ = x + (across * BEND_ACROSS);
+            *to++ = along * BEND_STRETCH;
+            *to++ = z;
+            to += NORMAL_FLOATS;
+        }
+    }
+#else
     for (; count > 0; count--) {
         x = *from++;
         y = *from++;
@@ -2100,6 +2400,7 @@ static void jiggle_bend(Float *from, Float *to, struct jiggle *jiggle,
         *to++ = z;
         to += NORMAL_FLOATS;
     }
+#endif
 }
 
 /* ease each point of to toward target's point at the same index. each keeps
@@ -2112,6 +2413,14 @@ static void jiggle_ease(Float *to, Float *target, struct jiggle *jiggle,
 
     jiggle->phase++;
     for (count = jiggle->vertex_count; count > 0; count--) {
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's shz_vec3_lerp blends with 3 subtractions and 3
+         * FMACs instead of 6 multiplies and 3 adds */
+        shz_vec3_deref(to) =
+            shz_vec3_lerp(shz_vec3_deref(to), shz_vec3_deref(target), rest);
+        target += VERTEX_FLOATS;
+        to += VERTEX_FLOATS;
+#else
         Float x;
         Float kept_x;
         Float y;
@@ -2130,6 +2439,7 @@ static void jiggle_ease(Float *to, Float *target, struct jiggle *jiggle,
         *to++ = z + kept_z;
         target += NORMAL_FLOATS;
         to += NORMAL_FLOATS;
+#endif
     }
 }
 
@@ -2157,6 +2467,10 @@ static void jiggle_bend_eased(Float *from, Float *to, struct jiggle *jiggle,
     Float cosine;
     Float half_sine;
     Float half_cosine;
+#ifdef NONMATCHING
+    /* an angle's sine and cosine, which one FSCA gives this side */
+    shz_sincos_t pair;
+#endif
     Float x;
     Float y;
     Float z;
@@ -2180,6 +2494,65 @@ static void jiggle_bend_eased(Float *from, Float *to, struct jiggle *jiggle,
     count = jiggle->vertex_count;
     split = lower_arc + base;
     rest = lower - lower_arc;
+#ifdef NONMATCHING
+    /* faster: hoist arc reciprocals * HALF_TURN, half-lengths, curl scales and
+     * the phase < HALF_TURN sign out of the per-vertex loop */
+    {
+        Float inv_lower =
+            lower_arc != 0.0F ? shz_invf_fsrra(lower_arc) * HALF_TURN : 0.0F;
+        Float inv_upper =
+            upper_arc != 0.0F ? shz_invf_fsrra(upper_arc) * HALF_TURN : 0.0F;
+        Float phase_sign = phase < HALF_TURN ? 1.0F : -1.0F;
+        Float lower_half = lower * 0.5F;
+        Float upper_half = upper * 0.5F;
+        Float lower_across = curl * lower_half * phase_sign;
+        Float upper_across = curl * upper_half * phase_sign;
+
+        for (; count > 0; count--) {
+            x = *from++;
+            y = *from++;
+            z = *from++;
+            from += NORMAL_FLOATS;
+            if (y < 0.0F) {
+                across = 0.0F;
+                along = y;
+            } else if (y < split) {
+                if (lower_arc != 0.0F) {
+                    angle = (int)(y * inv_lower);
+                    pair = shz_sincosu16((Uint16)angle);
+                    across = lower_across * pair.sin;
+                    along = (1.0F - pair.cos) * lower_half;
+                    angle = (angle + QUARTER_TURN) >> 1;
+                    pair = shz_sincosu16((Uint16)angle);
+                    along -= phase_sign * pair.sin * pair.cos * x * 2.0F;
+                    across -= pair.cos * pair.cos * x * 2.0F;
+                } else {
+                    along = y;
+                    across = 0.0F;
+                }
+            } else {
+                if (upper_arc != 0.0F) {
+                    angle = FULL_TURN - (int)((y - lower_arc) * inv_upper);
+                    pair = shz_sincosu16((Uint16)angle);
+                    across = upper_across * pair.sin;
+                    along = ((1.0F - pair.cos) * upper_half) + lower;
+                    angle = (QUARTER_TURN - angle) >> 1;
+                    pair = shz_sincosu16((Uint16)angle);
+                    along += phase_sign * pair.sin * pair.cos * x * 2.0F;
+                    across -= pair.cos * pair.cos * x * 2.0F;
+                } else {
+                    across = 0.0F;
+                    along = rest + y;
+                }
+            }
+            to[0] = (to[0] * BEND_KEEP) +
+                    ((x + (across * BEND_ACROSS)) * BEND_EASE);
+            to[1] = (along * (BEND_EASE * BEND_STRETCH)) + (to[1] * BEND_KEEP);
+            to[2] = (z * BEND_EASE) + (to[2] * BEND_KEEP);
+            to += VERTEX_FLOATS;
+        }
+    }
+#else
     for (; count > 0; count--) {
         x = *from++;
         y = *from++;
@@ -2241,6 +2614,7 @@ static void jiggle_bend_eased(Float *from, Float *to, struct jiggle *jiggle,
         to[2] = (z * BEND_EASE) + (to[2] * BEND_KEEP);
         to += VERTEX_FLOATS;
     }
+#endif
 }
 
 /* move the chain, then to's points with it, as util.h's chain kinds say. the
@@ -2265,7 +2639,139 @@ static void jiggle_chain(Float *from, Float *to, struct jiggle *jiggle,
     Float place_y;
     NJS_POINT3 next;
     NJS_POINT3 *points;
+#ifdef NONMATCHING
+    /* faster: hoist the 21 njScalor(&jiggle->force) checks to one njScalor2,
+     * precompute powf(i, CHAIN_LEAN_POWER) in a 10-entry LUT, replace
+     * shz_powif with multiplying accumulators, and avoid floorf/ceilf in the
+     * per-vertex loop since y >= 0 */
+    static const Float lean_pow[JIGGLE_CHAIN_POINTS] = {
+        0.0F,        1.00000000F, 1.12505853F, 1.20534289F,
+        1.26575661F, 1.31469464F, 1.35608125F, 1.39208794F,
+        1.42405021F, 1.45285153F, 1.47910833F,
+    };
+    Float force2;
+    Bool push_low;
+    Float sag_pow;
+    Float step_acc;
 
+    points = jiggle->points;
+    settled = FALSE;
+    force2 = njScalor2(&jiggle->force);
+    push_low = force2 <= (chain_push * chain_push);
+    if (force2 <= (chain_settle_force * chain_settle_force)) {
+        fastest = 0.0F;
+        for (i = CHAIN_SETTLE_FROM; i < JIGGLE_CHAIN_POINTS; i++) {
+            if (_builtin_fabsf(jiggle->speeds[i].x) > fastest) {
+                fastest = _builtin_fabsf(jiggle->speeds[i].x);
+            }
+        }
+        if (chain_settle_speed > fastest) {
+            settled = TRUE;
+        }
+    }
+    sag_pow = 1.0F;
+    step_acc = chain_step;
+    for (i = 1; i < JIGGLE_CHAIN_POINTS; i++) {
+        sag_pow *= CHAIN_SAG;
+        step_acc *= chain_step_falloff;
+        lowest = sag_pow * sag_pow;
+        if (push_low) {
+            if (i == 1) {
+                jiggle->speeds[1].x =
+                    float_approach(jiggle->speeds[1].x, 0.0F, step_acc);
+                jiggle->speeds[1].y =
+                    float_approach(jiggle->speeds[1].y, 0.0F, step_acc);
+                jiggle->speeds[1].z =
+                    float_approach(jiggle->speeds[1].z, 0.0F, step_acc);
+            } else {
+                step = step_acc;
+                if (_builtin_fabsf(points[i].x) > chain_reach) {
+                    jiggle->speeds[i].x =
+                        float_approach(jiggle->speeds[i].x,
+                                       points[i - 1].x - points[i].x, step) -
+                        ((Float)i * chain_lean_far) +
+                        (chain_drag * jiggle->speeds[i - 1].x);
+                } else {
+                    jiggle->speeds[i].x =
+                        float_approach(jiggle->speeds[i].x,
+                                       points[i - 1].x - points[i].x, step) -
+                        ((Float)i * chain_lean_near) +
+                        (chain_drag * jiggle->speeds[i - 1].x);
+                }
+                jiggle->speeds[i].y =
+                    float_approach(jiggle->speeds[i].y, 0.0F, step);
+                jiggle->speeds[i].z =
+                    float_approach(jiggle->speeds[i].z, 0.0F, step);
+            }
+            next = points[i];
+            if (i == 1) {
+                next.x =
+                    (CHAIN_KEEP * next.x) + (lean_pow[1] * CHAIN_FIRST_LEAN);
+                next.y *= CHAIN_RISE;
+                next.z *= CHAIN_KEEP;
+            } else {
+                if (settled) {
+                    next.x = (CHAIN_SETTLED_KEEP * next.x) +
+                             (lean_pow[i] * CHAIN_SETTLED_LEAN);
+                } else {
+                    next.x += jiggle->speeds[i].x;
+                }
+                next.y = (CHAIN_RISE * next.y) + jiggle->speeds[i].y;
+                next.z = (CHAIN_KEEP * next.z) + jiggle->speeds[i].z;
+            }
+        } else {
+            jiggle->speeds[i].x = jiggle->force.y;
+            jiggle->speeds[i].y = jiggle->force.x;
+            jiggle->speeds[i].z = -jiggle->force.z;
+            next = points[i];
+            next.x += jiggle->speeds[i].x;
+            next.y += jiggle->speeds[i].y;
+            next.z += jiggle->speeds[i].z;
+        }
+        njSubVector(&next, &points[i - 1]);
+        njUnitVector(&next);
+        next.x *= chain_heights[i].y - chain_heights[i - 1].y;
+        next.y *= chain_heights[i].y - chain_heights[i - 1].y;
+        next.z *= chain_heights[i].y - chain_heights[i - 1].y;
+        if (next.y < lowest) {
+            next.y = lowest;
+        }
+        njUnitVector(&next);
+        njAddVector(&next, &points[i - 1]);
+        if (mode & CHAIN_CAPPED) {
+            if (next.x > jiggle->param) {
+                next.x = jiggle->param;
+            }
+        }
+        points[i] = next;
+    }
+    for (count = jiggle->vertex_count; count > 0; count--) {
+        x = *from++;
+        y = *from++;
+        z = *from++;
+        from += NORMAL_FLOATS;
+        if (y < 0.0F) {
+            y = 0.0F;
+        } else if (y > (Float)(JIGGLE_CHAIN_POINTS - 1)) {
+            y = (Float)(JIGGLE_CHAIN_POINTS - 1);
+        }
+        lo = (int)y;
+        part = y - (Float)lo;
+        hi = part > 0.0F ? lo + 1 : lo;
+        place_x = x + points[lo].x + ((points[hi].x - points[lo].x) * part);
+        place_y = points[lo].y + ((points[hi].y - points[lo].y) * part);
+        if (mode & CHAIN_EASED) {
+            to[0] = (place_x * CHAIN_EASE) + (CHAIN_EASE_KEEP * to[0]);
+            to[1] = (place_y * CHAIN_EASE) + (CHAIN_EASE_KEEP * to[1]);
+            to[2] = (z * CHAIN_EASE) + (CHAIN_EASE_KEEP * to[2]);
+        } else {
+            to[0] = place_x;
+            to[1] = place_y;
+            to[2] = z;
+        }
+        to += VERTEX_FLOATS;
+    }
+#else
     /* @hack spelling: the chain's points through points, where
      * jiggle->points would do */
     points = jiggle->points;
@@ -2381,4 +2887,5 @@ static void jiggle_chain(Float *from, Float *to, struct jiggle *jiggle,
         }
         to += VERTEX_FLOATS;
     }
+#endif
 }

@@ -1130,7 +1130,13 @@ static void ghost_mark_away(struct task_work *work, struct enemy_work *enemy)
 
     if (game_state.time_stopped == 0) {
         distance2 = enemy_home_distance2(work, enemy);
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's power by a whole exponent, one FMUL for a square,
+         * where the runtime's powf takes a logarithm and an exponential */
+        if (distance2 > shz_powif(work->scl.z + HOME_RANGE, 2)) {
+#else
         if (distance2 > powf(work->scl.z + HOME_RANGE, 2.0F)) {
+#endif
             work->flags |= GHOST_AWAY;
         } else {
             work->flags &= ~GHOST_AWAY;
@@ -1336,11 +1342,24 @@ static void ghost_move(struct task_work *work, struct enemy_work *enemy)
     } else if (enemy->spd.x < SPEED_MIN) {
         enemy->spd.x = SPEED_MIN;
     }
+#ifdef NONMATCHING
+    /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+    {
+        shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+        work->pos.x +=
+            (enemy->spd.x * sincos.cos) + (enemy->spd.z * sincos.sin);
+        work->pos.y += enemy->spd.y;
+        work->pos.z +=
+            (-enemy->spd.x * sincos.sin) + (enemy->spd.z * sincos.cos);
+    }
+#else
     work->pos.x += (enemy->spd.x * njCos(work->ang.y)) +
                    (enemy->spd.z * njSin(work->ang.y));
     work->pos.y += enemy->spd.y;
     work->pos.z += (-enemy->spd.x * njSin(work->ang.y)) +
                    (enemy->spd.z * njCos(work->ang.y));
+#endif
     enemy_meet_stage(work, enemy);
     if (enemy->probe.pos.y + enemy->bottom >
         enemy->probe.sides[SURFACE_NEG_Y].pos) {
@@ -2351,10 +2370,18 @@ static void path_ghost_move(struct task *task, struct task_work *work,
         dir.y = 1.0F;
         dir.z = 0.0F;
         njPushMatrixEx();
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's fused YZX rotation initialization replaces the unit
+         * load and three single turns (test_zam.TurnedUnitMatrices) */
+        shz_xmtrx_init_rotation_yzx_u16((Uint16)PATH_TURN(enemy),
+                                        (Uint16)sample.ang_z,
+                                        (Uint16)sample.ang_x);
+#else
         njUnitMatrix(NULL);
         njRotateY(NULL, PATH_TURN(enemy));
         njRotateZ(NULL, sample.ang_z);
         njRotateX(NULL, sample.ang_x);
+#endif
         njCalcVector(NULL, &dir, &dir);
         if (PATH_INDEX(enemy) == LEVEL_PATH) {
             work->ang.x = 0;

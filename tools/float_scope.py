@@ -25,7 +25,8 @@ type (tools/float_fuse.py).
 
 from collections import namedtuple
 
-from csource import ASSIGNMENTS, SIZES, Typed
+from csource import Typed
+from float_syntax import ASSIGNMENTS, SIZES
 from float_tokens import quoted
 from layout import LayoutError, basic, derive, type_name
 

@@ -16,6 +16,11 @@
 #include "draw/light.h"
 #include "effect/burst.h"
 #include "effect/particle.h"
+#ifdef NONMATCHING
+/* present_first, by which this side's draw leaves SEEN alone in a split
+ * frame's first picture */
+#include "engine/dc/port.h"
+#endif
 #include "hud/message_window.h"
 #include "object/set.h"
 #include "player/player.h"
@@ -34,6 +39,12 @@
 #include "system/game_state.h"
 #include "system/task.h"
 #include "system/util.h"
+#ifdef NONMATCHING
+/* zam_vec3_place_y and zam_vec3_turn_y, by which this side places a point and
+ * turns a vector. its positions and offsets lie far below 10^38, so it comes
+ * near the shipped floats, as turn.h says */
+#include "engine/dc/turn.h"
+#endif
 
 /* a messenger's modes, in its work's mode. a struck or bumped messenger's
  * next step stuns it. a stunned one flies home once its timer runs out, or
@@ -527,12 +538,18 @@ static void messenger_pick_goal(struct task *task, NJS_VECTOR *center,
         point.y = (rand() * RAND_SCALE) + GOAL_HEIGHT;
         point.z = 0.0F;
     }
+#ifdef NONMATCHING
+    /* the kernel turns by SH4ZAM in place of the matrix calls below */
+    zam_vec3_place_y(&center->x, GOAL_ANGLE(work), &point.x,
+                     &MESSENGER(task)->goal.x);
+#else
     njPushMatrixEx();
     njUnitMatrix(0);
     njTranslateV(0, center);
     njRotateY(0, GOAL_ANGLE(work));
     njCalcPoint(0, &point, &MESSENGER(task)->goal);
     njPopMatrix(1);
+#endif
     GOAL_ANGLE(work) += PICK_TURN;
     MESSENGER(task)->goal_center = *center;
 }
@@ -573,11 +590,17 @@ static void messenger_steer(struct task *task)
             if (turn < -turn_limit) {
                 turn = -turn_limit;
             }
+#ifdef NONMATCHING
+            /* the kernel turns by SH4ZAM in place of the matrix calls
+             * below */
+            zam_vec3_turn_y(turn - to_target + heading, &to_goal.x, &to_goal.x);
+#else
             njPushMatrixEx();
             njUnitMatrix(0);
             njRotateY(0, turn - to_target + heading);
             njCalcVector(0, &to_goal, &to_goal);
             njPopMatrix(1);
+#endif
         }
         /* @hack spelling: the bank stored to work's ang.z and read back,
          * where bank = -turn / BANK_PARTS would do */
@@ -1632,7 +1655,16 @@ static void messenger_draw(struct task *task)
     if (!sphere_in_front(&work->pos, DRAW_RADIUS, &dist)) {
         return;
     }
+#ifdef NONMATCHING
+    /* the step reads SEEN and clears it. a split frame's first picture
+     * doesn't set it, so the second step sees SEEN as the first left it, as
+     * with no picture between (engine/dc/port.h) */
+    if (!present_first) {
+        work->submode |= SEEN;
+    }
+#else
     work->submode |= SEEN;
+#endif
     bob = njSin(MESSENGER(task)->bob_phase) * BOB_HEIGHT;
     njFogDisable();
     njColorBlendingMode(NJD_SOURCE_COLOR, NJD_COLOR_BLENDING_SRCALPHA);
@@ -1929,9 +1961,11 @@ start: /* NOLINT(clang-diagnostic-unused-label) */
     }
 #ifdef NONMATCHING
     /* this side repairs the tag in messenger_move: a messenger without a body
-     * kills itself, so it ends at its next step, before any step moves it */
+     * kills itself, so it ends at its next step, before any step moves it.
+     * it picks no goal and makes no collider */
     if (task->force.p == NULL) {
         task_kill(task);
+        return;
     }
 #endif
     messenger_pick_goal(task, &pos, &player_spd);
@@ -1943,6 +1977,15 @@ start: /* NOLINT(clang-diagnostic-unused-label) */
                                       : placed_collider_shapes,
                        1, COLLISION_ATTACK);
         child->work->id = WORK_ID_ATTACK;
+#ifdef NONMATCHING
+        /* the step reads the collider's record untested, as
+         * shared/messenger.h says. where the heap has no room for the
+         * record, this side destroys the collider, and the messenger goes on
+         * without one, as where task_create_child fails */
+        if (child->work->collision == NULL) {
+            task_destroy(child);
+        }
+#endif
     }
 }
 
@@ -2046,8 +2089,11 @@ struct task *messenger_create(NJS_POINT3 *pos, Angle ang_y, int player,
              * and the TST at 0x29be */
 #ifdef NONMATCHING
             /* this side repairs the tag above: where messenger_init made no
-             * record, it destroys the task and returns null */
-            if (MESSENGER(task) == NULL) {
+             * record, it destroys the task and returns null. it does the same
+             * where messenger_init made no body, and so killed the task, so
+             * that no sound or handle stands for a messenger that never
+             * flies */
+            if (MESSENGER(task) == NULL || task->force.p == NULL) {
                 task_destroy(task);
                 return NULL;
             }

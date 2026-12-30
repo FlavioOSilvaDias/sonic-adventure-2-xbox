@@ -12,6 +12,11 @@
 #include "collision/collision.h"
 #include "draw/light.h"
 #include "enemy/enemy.h"
+#ifdef NONMATCHING
+/* present_first, by which this side's motion callback keeps no ports in a
+ * split frame's first picture */
+#include "engine/dc/port.h"
+#endif
 #include "hud/hud.h"
 #include "object/set.h"
 #include "player/player.h"
@@ -25,6 +30,12 @@
 #include "system/task.h"
 #include "system/texture.h"
 #include "system/util.h"
+#ifdef NONMATCHING
+/* zam_vec3_place_y, by which this side places a point. its positions and
+ * offsets lie far below 10^38, so it comes near the shipped floats, as turn.h
+ * says */
+#include "engine/dc/turn.h"
+#endif
 
 /* FLIER(name) is name with the flier's prefix: green_hill_beeton_ here, and
  * green_hill_batabata_ where batabata.c defines it first. batabata.c defines
@@ -417,11 +428,16 @@ static void fly(struct task_work *work, struct enemy_work *enemy)
 
 static void muzzle_to_world(struct task_work *work, NJS_POINT3 *position)
 {
+#ifdef NONMATCHING
+    /* the kernel turns by SH4ZAM in place of the matrix calls below */
+    zam_vec3_place_y(&work->pos.x, work->ang.y, &position->x, &position->x);
+#else
     njPushMatrix(&_nj_unit_matrix_);
     njTranslateEx(&work->pos);
     njRotateY(NULL, work->ang.y);
     njCalcPoint(NULL, position, position);
     njPopMatrixEx();
+#endif
 }
 
 /* @hack redundant: ports, a parameter aim_shot never reads */
@@ -648,6 +664,13 @@ static void capture_exhaust(NJS_CNK_OBJECT *object)
     NJS_POINT3 position;
     NJS_VECTOR velocity;
 
+#ifdef NONMATCHING
+    /* the step makes its jets at the ports this keeps, so a split frame's
+     * first picture keeps none (engine/dc/port.h) */
+    if (present_first) {
+        return;
+    }
+#endif
     if (object == &FLIER(body)) {
         position.x = JET_X;
         position.y = JET_Y;

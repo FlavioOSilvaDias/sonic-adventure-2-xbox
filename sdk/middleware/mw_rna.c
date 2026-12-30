@@ -15,6 +15,14 @@
 #include <sj.h>
 #include <string.h>
 
+#ifdef NONMATCHING
+#ifdef AICAFLOW_SOUND
+/* afx_mw_sound_library, the sound buffers over AICAflow's streams, which the
+ * renderer takes in dc.mk's AICAFLOW builds */
+#include "engine/dc/aicaflow/aicaflow_sound.h"
+#endif
+#endif
+
 #define RENDERERS 8
 #define MAX_CHANNELS 2
 /* a stopsmpl that ndata never reaches, so that MW_RNA_SW_AUTO turns play on
@@ -103,6 +111,15 @@ void mwRnaInit(void)
         for (i = 0; i < words; i++) {
             *silence++ = ADPCM_SILENCE;
         }
+#ifdef NONMATCHING
+        /* in dc.mk's AICAFLOW builds, AICAflow owns the sound processor, and
+         * the renderer's sound buffers are its streams */
+#ifdef AICAFLOW_SOUND
+        if (mwg_sndlib_vtbl == NULL) {
+            mwg_sndlib_vtbl = afx_mw_sound_library();
+        }
+#endif
+#endif
         if (mwg_sndlib_vtbl == NULL) {
             mwg_sndlib_vtbl = mwSndGetLibHn();
         }
@@ -798,6 +815,28 @@ void mwRnaAdjustBuf(ADXRNA rna)
         }
         rna->copying = FALSE;
     }
+#ifdef NONMATCHING
+#ifdef AICAFLOW_SOUND
+    if (mwg_sndlib_vtbl == afx_mw_sound_library()) {
+        /* Keep decoded audio and any trailing silence in the same coordinates.
+         * Supply the occupied length even at a block boundary or on empty. */
+        adjusted = rna->ndata + rna->nflsh;
+        dropped =
+            rna->snd->vtbl->adjst_buf_pause(rna->snd, rna->rdpos, &adjusted);
+        if (dropped > rna->ndata) {
+            rna->nflsh -= dropped - rna->ndata;
+            rna->ndata = 0;
+        } else {
+            rna->ndata -= dropped;
+        }
+        rna->rdpos = 0;
+        rna->wrpos = rna->ndata % rna->bufsize;
+        rna->flshpos = (rna->ndata + rna->nflsh) % rna->bufsize;
+        mwRnaUnlockCs(&mask);
+        return;
+    }
+#endif
+#endif
     /* @hack spelling: an empty branch for rdpos 0, where rdpos != 0 in the
      * test would do */
     if (rna->rdpos == 0) {

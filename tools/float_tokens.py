@@ -30,6 +30,7 @@ import re
 
 from config import content
 from csource import LINE, Tokens, blanked, following, nonmatching_side, parse
+from float_syntax import markers as line_markers
 
 # a header in GCC's own include directory, as a line marker names it
 GCC_INCLUDE = re.compile(r'.*/lib/gcc/sh-elf/[^/]+/include/')
@@ -104,7 +105,7 @@ def marked(text, path, system=()):
     # the C's first line is line 1 of path. Each marker that enters a file
     # pushes the marker it enters from, and each that returns pops it
     firsts, markers, at, stack = [0], [Marker(path, 0, False, True)], 0, []
-    for line, file, named, flags in c.markers:
+    for line, file, named, flags in line_markers(c.directives):
         at = following(tokens, line + 1, at, LINE)
         above = markers[-1]
         if ENTERS in flags:

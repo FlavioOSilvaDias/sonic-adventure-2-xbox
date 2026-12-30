@@ -543,6 +543,11 @@ void njFlipFrameBuffer(void);
 void njSetEORFunction(void (*func)(void));
 /* make func, with arg, Kamui's wait vsync callback */
 void njSetWaitVSyncFunction(void (*func)(void *), void *arg);
+#ifdef NONMATCHING
+/* set *func and *arg to Kamui's wait vsync callback and its argument. the
+ * SDK's member exports it, though no header of the SDK declares it */
+void njGetWaitVSyncFunction(void (**func)(void *), void **arg);
+#endif
 /* make count the vertical blanks to a frame, as njInitSystem's count is */
 void njSetWaitVsyncCount(Int count);
 /* set the texture memory's size in bytes. njInitSystem and njChangeSystem
@@ -958,11 +963,12 @@ void njGetPaletteData(Sint32 offset, Sint32 count, void *data);
  * read, or isn't a PVPL file */
 Sint32 njLoadPaletteFile(const char *filename, NJS_TEXPALETTE *pl);
 
-/* the njMemCopy calls copy num units from src to dst. a num of 0 copies 2^32
- * units. njMemCopy's unit is a byte, njMemCopy2's a halfword and njMemCopy4's a
- * word. njMemCopy8's, njMemCopy16's and njMemCopy32's are blocks of that many
- * bytes, and njMemCopySQ's a block of 32. the block copies move pairs of
- * floats, so their src and dst must be multiples of 8.
+/* the njMemCopy calls copy num units from src to dst. num must be above 0:
+ * the shipped loops copy 2^32 units for a num of 0, and 2^32 less num's
+ * magnitude for one below. njMemCopy's unit is a byte, njMemCopy2's a halfword
+ * and njMemCopy4's a word. njMemCopy8's, njMemCopy16's and njMemCopy32's are
+ * blocks of that many bytes, and njMemCopySQ's a block of 32. the block copies
+ * move pairs of floats, so their src and dst must be multiples of 8.
  *
  * njMemCopy32 and njMemCopySQ need a dst that is a multiple of 32 too.
  * njMemCopy32 takes dst's cache lines without reading them. njMemCopySQ
@@ -1200,10 +1206,12 @@ void njPrint(Int loc, const char *fmt, ...);
 /* push a matrix: the current one again for a null m, or a copy of m. it
  * returns TRUE, or FALSE, pushing nothing, when the stack is full */
 Bool njPushMatrix(NJS_MATRIX *m);
-/* Pop n matrices, keeping at least the base. The GCC port returns FALSE
- * without changing the stack or XMTRX if n reaches or exceeds its depth.
- * Popping zero keeps the live transform. The original SDK only rejects
- * an exact-depth pop, and reloads the current slot for a zero count. */
+/* pop n matrices: move the stack's pointer down n slots, and load the current
+ * matrix from the slot there. it returns TRUE, or FALSE, popping nothing,
+ * where n is the stack's depth. the shipped body pops a greater n below the
+ * stack, where the GCC port returns FALSE. so a pop of 0 loads the slot at the
+ * pointer, which njPushMatrix(NULL) writes and a push of any other kind leaves
+ * unwritten */
 Bool njPopMatrix(Uint32 n);
 /* push a copy of the current matrix. it returns TRUE, or FALSE, pushing
  * nothing, when the stack is full */
@@ -1473,7 +1481,7 @@ void njGetTranslation(NJS_MATRIX *m, NJS_POINT3 *p);
 Float njDistanceP2P(NJS_POINT3 *p1, NJS_POINT3 *p2);
 /* how far p is from the line l, which runs both ways through its point, or 0
  * when the distance squared is under 0.025. where cp isn't null, it gets the
- * point of l nearest p. l's vector must not be 0 */
+ * point of l nearest p, and must not be p. l's vector must not be 0 */
 Float njDistanceP2L(NJS_POINT3 *p, NJS_LINE *l, NJS_POINT3 *cp);
 /* how far l is from pl. l counts as parallel to pl where the cosine between
  * their vectors has a magnitude below 0.025. neither vector may
@@ -1605,7 +1613,13 @@ typedef struct {
 #pragma pack(push, 8)
 #endif
 #endif
+#ifdef NONMATCHING
+/* GCC warns where another structure would hold this one, and its
+ * matrix, off the 8 bytes that SH4ZAM's pair moves need */
+typedef struct HELD_ON_8 {
+#else
 typedef struct {
+#endif
     NJS_MATRIX mtrx;
     NJS_POINT3 pnt;
     NJS_VECTOR vctr;
@@ -1783,10 +1797,6 @@ void njDrawPolygon(NJS_POLYGON_VTX *polygon, Int count, Int trans);
 /* start strips of triangles in the world. a trans of 1 puts them in the
  * translucent list, and any other in the opaque list */
 void njDrawPolygon3DExStart(Int trans);
-/* draw a polygon of n points through the current matrix. NJD_FILL fills
- * the polygon. NJD_USE_TEXTURE and NJD_TRANSPARENT select its texture
- * and blending as for njDrawTriangle3D. */
-void njDrawPolygon3D(NJS_POINT3COL *p, Int n, Uint32 attr);
 /* draw polygon's count vertices as one strip, each vertex a point the current
  * matrix places. it draws nothing where a vertex lies past the far clip. it
  * clips the strip at the near clip where a vertex lies at that clip or
@@ -1794,10 +1804,6 @@ void njDrawPolygon3D(NJS_POINT3COL *p, Int n, Uint32 attr);
 void njDrawPolygon3DExSetData(NJS_POLYGON_VTX *polygon, Int count);
 /* end the strips njDrawPolygon3DExStart started */
 void njDrawPolygon3DExEnd(void);
-/* draw a polygon of n points through the current matrix. NJD_FILL fills
- * the polygon. NJD_USE_TEXTURE and NJD_TRANSPARENT select its texture
- * and blending as for njDrawTriangle3D. */
-void njDrawPolygon3D(NJS_POINT3COL *p, Int n, Uint32 attr);
 /* draw polygon's count vertices, at least 1, as one strip of triangles
  * textured with the texture whose global index is tex, translucent when flag
  * is nonzero */
@@ -2457,10 +2463,10 @@ extern struct tagKMVERTEXCONTEXT *_nj_current_ctx_;
 /* GCC's inline helpers on SH4ZAM. they come last, after every prototype they
  * take the place of */
 #include <ninja_zam.h>
-/* the port's features, and the macros that route two of the draws above
- * through its 16:9. the path runs from this directory, since a compile may
- * take no include directory but this one */
-#include "../../engine/dc/port.h"
+/* the macros that route three of the draws above through the port's 16:9. the
+ * path runs from this directory, since a compile may take no include directory
+ * but this one */
+#include "../../engine/dc/draws.h"
 #endif
 #endif
 

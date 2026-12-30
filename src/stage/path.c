@@ -8,6 +8,10 @@
 #include "stage/path.h"
 #include "stage/path_task.h"
 #include "system/angle.h"
+#ifdef NONMATCHING
+/* Reject distant segments before taking their square roots. */
+#include "system/math.h"
+#endif
 #include "system/task.h"
 #include "system/util.h"
 
@@ -19,6 +23,13 @@ struct nearest_search {
     Float start; /* how far along the path the segment starts */
     Float length; /* of the segment */
     Float best; /* how far pos lies from the nearest place so far */
+#ifdef NONMATCHING
+    /* Save the winning projection for the final distance along the path. */
+    Float best2;
+    Float best_start;
+    NJS_POINT3 *best_from;
+    NJS_POINT3 best_on;
+#endif
     /* the segment's ends */
     NJS_POINT3 *from;
     NJS_POINT3 *to;
@@ -208,6 +219,14 @@ Bool path_get_sample(struct path *path, struct path_sample *sample)
     Float rest;
     int i;
 
+#ifdef NONMATCHING
+    /* GCC cannot prove each search sets length before use. Reject a
+     * sample with no two ends or no positive period before wrapping. */
+    length = 0.0F;
+    if (path->count < 2 || path->length <= 0.0F) {
+        return FALSE;
+    }
+#endif
     distance = sample->distance;
     switch (path->flags & PATH_CLOSED) {
     case 0:
@@ -219,29 +238,49 @@ Bool path_get_sample(struct path *path, struct path_sample *sample)
         sample->distance = float_wrap(distance, path->length);
         break;
     }
-#ifdef NONMATCHING
-    /* this side sets length first, since GCC can't see that each loop below
-     * sets it. path.h requires a point, so each loop runs */
-    length = 1.0F;
-#endif
     switch (path->flags & PATH_LAYOUT_BITS) {
     case PATH_LAYOUT_SLOPES: {
         struct path_point ends[2];
         struct path_point *point;
+#ifdef NONMATCHING
+        /* the sine and cosine of each of the sample's four angles */
+        shz_sincos_t slope_x;
+        shz_sincos_t slope_z;
+        shz_sincos_t ang_x;
+        shz_sincos_t ang_z;
+#endif
 
         point = path->points;
         distance = sample->distance;
         for (i = 0, sum = 0.0F; i < path->count; i++, point++, sum += length) {
             length = point->length;
             if (length == 0.0F) {
+#ifdef NONMATCHING
+                /* A repeated point consumes no distance and has no heading. */
+                continue;
+#else
                 length = 1.0F;
+#endif
             }
             if (distance <= sum + length) {
                 break;
             }
         }
+#ifdef NONMATCHING
+        /* No segment spans this distance. */
+        if (i >= path->count || length == 0.0F) {
+            return FALSE;
+        }
+#endif
         segment_ends(path, i, ends);
+#ifdef NONMATCHING
+        /* faster: SH4ZAM multiplies by FSRRA of the divisor's square, 1 over
+         * the divisor's magnitude, in place of FDIV. that square must be a
+         * normal float, as each length of the stages' paths gives */
+        part = shz_divf_fsrra(distance - sum, length);
+#else
         part = (distance - sum) / length;
+#endif
         sample->slope_x = ends[0].slope_x;
         sample->slope_z = ends[0].slope_z;
         sample->ang_x =
@@ -256,12 +295,33 @@ Bool path_get_sample(struct path *path, struct path_sample *sample)
         sample->pos.x = ends[0].pos.x + (part * delta.x);
         sample->pos.y = ends[0].pos.y + (part * delta.y);
         sample->pos.z = ends[0].pos.z + (part * delta.z);
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives each angle's sine and cosine at once,
+         * four FSCAs in all, where the ten calls below run one each */
+        slope_x = shz_sincosu16((uint16_t)sample->slope_x);
+        slope_z = shz_sincosu16((uint16_t)sample->slope_z);
+        ang_x = shz_sincosu16((uint16_t)sample->ang_x);
+        ang_z = shz_sincosu16((uint16_t)sample->ang_z);
+        sample->point_up.x = -(slope_z.sin * slope_x.cos);
+        sample->point_up.y = slope_z.cos * slope_x.cos;
+        sample->point_up.z = slope_x.sin;
+        sample->up.x = -(ang_z.sin * ang_x.cos);
+        sample->up.y = ang_z.cos * ang_x.cos;
+        sample->up.z = ang_x.sin;
+#else
         sample->point_up.x = -(njSin(sample->slope_z) * njCos(sample->slope_x));
         sample->point_up.y = njCos(sample->slope_z) * njCos(sample->slope_x);
         sample->point_up.z = njSin(sample->slope_x);
         sample->up.x = -(njSin(sample->ang_z) * njCos(sample->ang_x));
         sample->up.y = njCos(sample->ang_z) * njCos(sample->ang_x);
         sample->up.z = njSin(sample->ang_x);
+#endif
+#ifdef NONMATCHING
+        /* Even a positive stored length can join coincident ends. */
+        if (delta.x == 0.0F && delta.y == 0.0F && delta.z == 0.0F) {
+            return FALSE;
+        }
+#endif
         njUnitVector(&delta);
         sample->ahead = delta;
         break;
@@ -275,14 +335,32 @@ Bool path_get_sample(struct path *path, struct path_sample *sample)
         for (i = 0, sum = 0.0F; i < path->count; i++, point++, sum += length) {
             length = point->length;
             if (length == 0.0F) {
+#ifdef NONMATCHING
+                /* A repeated point consumes no distance and has no heading. */
+                continue;
+#else
                 length = 1.0F;
+#endif
             }
             if (distance <= sum + length) {
                 break;
             }
         }
+#ifdef NONMATCHING
+        /* No segment spans this distance. */
+        if (i >= path->count || length == 0.0F) {
+            return FALSE;
+        }
+#endif
         segment_ends(path, i, ends);
+#ifdef NONMATCHING
+        /* faster: SH4ZAM multiplies by FSRRA of the divisor's square, 1 over
+         * the divisor's magnitude, in place of FDIV. that square must be a
+         * normal float, as each length of the stages' paths gives */
+        part = shz_divf_fsrra(distance - sum, length);
+#else
         part = (distance - sum) / length;
+#endif
         /* @hack spelling: rest, a local for 1 - part, where the sums below
          * would subtract in place */
         rest = 1.0F - part;
@@ -301,6 +379,12 @@ Bool path_get_sample(struct path *path, struct path_sample *sample)
         sample->up.y = (ends[0].up.y * part) + (ends[1].up.y * rest);
         sample->up.z = (ends[0].up.z * part) + (ends[1].up.z * rest);
         njUnitVector(&sample->up);
+#ifdef NONMATCHING
+        /* Even a positive stored length can join coincident ends. */
+        if (delta.x == 0.0F && delta.y == 0.0F && delta.z == 0.0F) {
+            return FALSE;
+        }
+#endif
         njUnitVector(&delta);
         sample->ahead = delta;
         sample->slope_x = (Angle)(asinf(sample->point_up.z) * ANGLE_PER_RADIAN);
@@ -334,6 +418,12 @@ Bool path_segment_at(struct path *path, Float distance, unsigned int *index)
         point = path->points;
         for (i = 0, sum = 0.0F; i < count; i++, point++, sum += length) {
             length = point->length;
+#ifdef NONMATCHING
+            /* Skip repeated points as path_get_sample does. */
+            if (length == 0.0F) {
+                continue;
+            }
+#endif
             if (distance <= sum + length) {
                 break;
             }
@@ -343,6 +433,12 @@ Bool path_segment_at(struct path *path, Float distance, unsigned int *index)
         up_point = path->points;
         for (i = 0, sum = 0.0F; i < count; i++, up_point++, sum += length) {
             length = up_point->length;
+#ifdef NONMATCHING
+            /* Skip repeated points as path_get_sample does. */
+            if (length == 0.0F) {
+                continue;
+            }
+#endif
             if (distance <= sum + length) {
                 break;
             }
@@ -411,6 +507,33 @@ Float path_wrap(struct path *path, Float distance)
 static void nearest_measure(struct nearest_search *search)
 {
     NJS_POINT3 on;
+#ifdef NONMATCHING
+    NJS_LINE segment;
+    Float square;
+    Float away;
+
+    if (search->length == 0.0F) {
+        return;
+    }
+    segment.px = search->from->x;
+    segment.py = search->from->y;
+    segment.pz = search->from->z;
+    segment.vx = search->to->x - segment.px;
+    segment.vy = search->to->y - segment.py;
+    segment.vz = search->to->z - segment.pz;
+    square = point_segment_distance2(search->pos, &segment, &on);
+    /* A larger square cannot win. A smaller one can still tie. */
+    if (search->best_from == NULL || square < search->best2) {
+        away = nearest_distance(square);
+        if (search->best_from == NULL || away < search->best) {
+            search->best = away;
+            search->best2 = square;
+            search->best_start = search->start;
+            search->best_from = search->from;
+            search->best_on = on;
+        }
+    }
+#else
     Float away;
 
     /* @hack spelling: the else arm's assignment inside its test, where a
@@ -435,6 +558,7 @@ static void nearest_measure(struct nearest_search *search)
             *search->along = njDistanceP2P(search->from, &on) + search->start;
         }
     }
+#endif
     search->start += search->length;
 }
 
@@ -460,6 +584,13 @@ Float path_find_nearest(struct path *path, NJS_POINT3 *pos, NJS_POINT3 *nearest,
     } else {
         last = 1;
     }
+#ifdef NONMATCHING
+    /* With no segment, leave the projected point and distance alone. */
+    search.best_from = NULL;
+    if (path->count < 2) {
+        return 0.0F;
+    }
+#endif
     switch (path->flags & PATH_LAYOUT_BITS) {
     case PATH_LAYOUT_SLOPES:
         for (i = path->count, point = path->points; i > last; i--) {
@@ -482,11 +613,16 @@ Float path_find_nearest(struct path *path, NJS_POINT3 *pos, NJS_POINT3 *nearest,
             if (i != 1) {
                 search.to = &up_point->pos;
             } else {
+#ifdef NONMATCHING
+                /* Close the loop at the first up point's own position. */
+                search.to = &((struct path_up_point *)path->points)->pos;
+#else
                 /* @bug logic: ends the closing segment at the place a struct
                  * path_point keeps its pos, 8 bytes into the first point. it
                  * reads the first point's up.z, length and pos.x as a point
                  * (ADD #8,R3 at 0x8c051f22) */
                 search.to = &((struct path_point *)path->points)->pos;
+#endif
             }
             nearest_measure(&search);
         }
@@ -494,6 +630,21 @@ Float path_find_nearest(struct path *path, NJS_POINT3 *pos, NJS_POINT3 *nearest,
     default:
         return 0.0F;
     }
+#ifdef NONMATCHING
+    if (search.best_from == NULL) {
+        return 0.0F;
+    }
+    /* Only the winning segment needs a distance along it. */
+    if (along != NULL) {
+        Float square = shz_vec3_distance_sqr(shz_vec3_deref(search.best_from),
+                                             shz_vec3_deref(&search.best_on));
+
+        *along = search.best_start + nearest_distance(square);
+    }
+    if (nearest != NULL) {
+        *nearest = search.best_on;
+    }
+#endif
     return search.best;
 }
 

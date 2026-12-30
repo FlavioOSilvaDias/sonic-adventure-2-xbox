@@ -17,6 +17,32 @@ ifneq ($(PC_LACKS),)
 $(error $(PC_LACKS): not found; the port needs Clang 21 or later)
 endif
 
+# PC_PLAY is the C sources tools/parts.py classes as play: those whose
+# floats a game step reads, which keep the console's bits. PC_FLOATS is the
+# float pass, which each of their objects runs, and the modules it imports.
+# both were make dc's until upstream moved it to fast math
+PC_PLAY := $(shell python3 -c 'import sys; sys.path[:0] = ["tools"]; import parts; found = parts.rows(); \
+	print(*(s for s in sys.argv[1:] if parts.part(found, s).bin == parts.PLAY))' $(C_SOURCES))
+ifneq ($(.SHELLSTATUS),0)
+$(error tools/parts.py: no bin for each C source of the routes)
+endif
+PC_FLOATS := tools/floats.py $(wildcard tools/float_*.py) tools/csource.py tools/layout.py tools/inline.py \
+	tools/config.py
+
+# PC_SIDES holds the sources whose #ifdef NONMATCHING sides hold a speed-up
+# of the Dreamcast port's, cut to the side the Xbox port takes
+# (tools/xbox_sides.py), and the overlay by which Clang reads each in its
+# original's place. PC_SIDES_NEW is the tool's text, its table and each
+# source's, so a change of any runs it again. it leaves a file that stands,
+# and an object depends on the sources its .d names, as ever
+PC_SIDES := build/pc/side
+PC_SIDES_STAMP := $(PC_SIDES)/stamp
+PC_SIDE_SOURCES := $(shell find src sdk modules engine -name '*.[ch]')
+$(PC_SIDES_STAMP): tools/xbox_sides.py config/xbox_sides.txt $(PC_SIDE_SOURCES)
+	@$(call status,sides,$(PC_SIDES))
+	$(Q)mkdir -p $(PC_SIDES) && python3 tools/xbox_sides.py --overlay $(PC_SIDES) && touch $@
+PCFLAGS += -ivfsoverlay $(PC_SIDES)/overlay.yaml
+
 # build/pc/P.o for each C source P.c of each route, and for each object of
 # make dc's composition, its replacements' and additions', but those
 # PC_DC_LEFT leaves out
@@ -68,7 +94,7 @@ PORT_INC := sdk/include,src,modules
 # dc's -m4-single-only, whose double is float. runtime64 keeps its 64-bit
 # double
 pc_double = $(if $(or $(filter -fpu=single,$1),$(if $(strip $1),,none)),-Ddouble=float)
-pc_flags = $(PCFLAGS) $(if $(filter -optimize=0,$1),-O0,$(call pc_optimize,$<)) $(call pc_double,$1)
+pc_flags = $(PCFLAGS) $(if $(filter -optimize=0,$1),-O0,$(call pc_optimize,$<)) $(call pc_double,$1) $(call gcc_defines,$1)
 pc_diag := -fno-color-diagnostics -fno-caret-diagnostics
 pc_unit = $(if $(dc_lists),-include $< $(dc_lists),$<)
 pc = mkdir -p $(@D) && rm -f $@.failed && (LC_ALL=C $(PC_CC) $(call pc_flags,$2) $(addprefix -I,$(subst \
@@ -78,18 +104,18 @@ pc = mkdir -p $(@D) && rm -f $@.failed && (LC_ALL=C $(PC_CC) $(call pc_flags,$2)
 	$(call pc_flags,$2) $(pc_diag) -c -o $@ $(@:.o=.i),-c -o $@ $(pc_unit))) > $@.log 2>&1 || \
 	(mv $@.log $@.failed; rm -f $@; true)
 
-$(PC_OBJ): pc.mk config/pc.mk
+$(PC_OBJ): pc.mk config/pc.mk tools/xbox_sides.py config/xbox_sides.txt | $(PC_SIDES_STAMP)
 -include $(PC_OBJ:.o=.d)
 
 # Each route's C sources, by its include directories and flags, the play
 # sources through the float pass
 PC_XBOX_REPLACED := $(PC_XBOX_C:xbox/%=%)
 define pc_route
-$(patsubst %.c,build/pc/%.o,$(filter-out $(DC_PLAY) $(PC_SH2C) $(PC_XBOX_REPLACED),$($1.sources))): build/pc/%.o: %.c
+$(patsubst %.c,build/pc/%.o,$(filter-out $(PC_PLAY) $(PC_SH2C) $(PC_XBOX_REPLACED),$($1.sources))): build/pc/%.o: %.c
 	@$$(call status,clang,$$<)
 	$$(Q)$$(call pc,$$($1.includes)$$(dc_body_search),$$($1.flags))
-$(patsubst %.c,build/pc/%.o,$(filter-out $(PC_SH2C) $(PC_XBOX_REPLACED),$(filter $(DC_PLAY),$($1.sources)))): build/pc/%.o: \
-		%.c $$(FLOATS)
+$(patsubst %.c,build/pc/%.o,$(filter-out $(PC_SH2C) $(PC_XBOX_REPLACED),$(filter $(PC_PLAY),$($1.sources)))): build/pc/%.o: \
+		%.c $$(PC_FLOATS)
 	@$$(call status,clang,$$< (play))
 	$$(Q)$$(call pc,$$($1.includes)$$(dc_body_search),$$($1.flags),$$($1.release))
 $(patsubst %.c,build/pc/%.o,$(filter $(PC_SH2C),$($1.sources))): build/pc/%.o: build/pc/sh2c/%.c
@@ -111,10 +137,11 @@ SH2C_DYNAMIC := '((void (*)(NJS_LIGHT *))CALLEE)((NJS_LIGHT *)R4)'
 # body loads from its pool at 0xff000038, where the Xbox's flash ROM lies:
 # the port's port_qacr (nj_km.h's XBOX side)
 SH2C_QACR := --literal "H'FF000038=&port_qacr[0]" --declare 'extern volatile Uint32 port_qacr[2];'
-$(PC_SH2C:%=build/pc/sh2c/%): build/pc/sh2c/%: % tools/shc_side.py tools/split.py tools/sh2c.py $(SH2C_PROTOTYPES)
+$(PC_SH2C:%=build/pc/sh2c/%): build/pc/sh2c/%: % tools/xbox_sides.py config/xbox_sides.txt tools/shc_side.py tools/split.py tools/sh2c.py $(SH2C_PROTOTYPES)
 	@$(call status,sh2c,$<)
 	$(Q)mkdir -p $(@D)
-	$(Q)python3 tools/shc_side.py --plain $< > $(@:.c=.shc.c)
+	$(Q)python3 tools/xbox_sides.py --print $< > $(@:.c=.side.c) && \
+		python3 tools/shc_side.py --plain $(@:.c=.side.c) > $(@:.c=.shc.c)
 	$(Q)python3 tools/split.py $(@:.c=.shc.c) $(@:.c=.split.c) $(@:.c=_inline.src)
 	$(Q)python3 tools/sh2c.py $(@:.c=.shc.c) --split $(@:.c=.split.c) --skip-defined $(@:.c=.split.c) \
 		--prototypes $(@:.c=.shc.c) $(SH2C_PROTOTYPES:%=--prototypes %) --dynamic $(SH2C_DYNAMIC) \
@@ -153,7 +180,8 @@ $1: $2
 	@$$(call status,clang,$2)
 	$$(Q)$$(call pc,$$(DC_INC))
 endef
-$(foreach p,$(PC_DC_PAIRS),$(eval $(call pc_dc_rule,$(call pc_dc_from,$p),$(call pc_dc_to,$p))))
+$(foreach p,$(PC_DC_PAIRS),$(if $(filter $(PC_XBOX_OBJ),$(call pc_dc_from,$p)),,$(eval $(call \
+	pc_dc_rule,$(call pc_dc_from,$p),$(call pc_dc_to,$p)))))
 
 # A source in xbox/ takes no SHC flags or float pass, as make dc's
 # composition doesn't
@@ -162,7 +190,7 @@ $(PC_XBOX_OBJ): build/pc/%.o: xbox/%.c
 	$(Q)$(call pc,$(PORT_INC))
 
 # the port layer's objects, compiled as xbox/'s other sources are
-$(PC_PORT_OBJ): build/pc/port/%.o: xbox/port/%.c xbox/port/host.h xbox/port/port.h pc.mk config/pc.mk
+$(PC_PORT_OBJ): build/pc/port/%.o: xbox/port/%.c xbox/port/host.h xbox/port/port.h pc.mk config/pc.mk | $(PC_SIDES_STAMP)
 	@$(call status,clang,$<)
 	$(Q)$(call pc,$(PORT_INC))
 -include $(PC_PORT_OBJ:.o=.d)
@@ -192,7 +220,7 @@ $(PC_CONTENT_OBJ): build/pc/content/%.o: build/dc/content/%.s tools/pccontent.py
 # CHAO's banks: the archives' objects at their fixed addresses, which
 # tools/pclink.py places by build/dc/census/chao-bank-objects.ld
 PC_CHAO_BANKS := build/pc/census/chao-bank-objects.o
-$(PC_CHAO_BANKS): build/dc/census/chao-bank-objects.c pc.mk config/pc.mk
+$(PC_CHAO_BANKS): build/dc/census/chao-bank-objects.c pc.mk config/pc.mk | $(PC_SIDES_STAMP)
 	@$(call status,clang,$<)
 	$(Q)mkdir -p $(@D) && $(PC_CC) $(call pc_flags,) -Isdk/include -c -o $@ $<
 
@@ -204,7 +232,7 @@ $(PC_CHAO_BANKS): build/dc/census/chao-bank-objects.c pc.mk config/pc.mk
 PC_MPEG2_C := $(addprefix xbox/third_party/libmpeg2/,alloc.c header.c decode.c slice.c motion_comp.c idct.c \
 	motion_comp_mmx.c idct_mmx.c cpu_accel.c cpu_state.c)
 PC_MPEG2_OBJ := $(PC_MPEG2_C:xbox/third_party/%.c=build/pc/third_party/%.o)
-$(PC_MPEG2_OBJ): build/pc/third_party/%.o: xbox/third_party/%.c $(wildcard xbox/third_party/libmpeg2/*.h) pc.mk
+$(PC_MPEG2_OBJ): build/pc/third_party/%.o: xbox/third_party/%.c $(wildcard xbox/third_party/libmpeg2/*.h) pc.mk | $(PC_SIDES_STAMP)
 	@$(call status,clang,$<)
 	$(Q)mkdir -p $(@D) && $(PC_CC) $(call pc_flags,) -O2 -w -Ixbox/third_party/libmpeg2/port -Isdk/include -c -o $@ $<
 

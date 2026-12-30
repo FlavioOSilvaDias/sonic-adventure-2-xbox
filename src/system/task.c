@@ -7,6 +7,10 @@
 #include "collision/collision.h"
 #include "object/placement.h"
 #ifdef NONMATCHING
+#if defined(DREAMCAST) || defined(XBOX)
+/* readout_timing and readout_task_time, by which this side times the tasks */
+#include "engine/dc/port.h"
+#endif
 /* sound_detach_task, which this side's task_destroy calls */
 #include "sound/sound.h"
 #endif
@@ -418,6 +422,18 @@ static void task_draw_level(int level)
 }
 
 #ifdef NONMATCHING
+#if defined(DREAMCAST) || defined(XBOX)
+/* the name is read first, since a step may free its task */
+void task_timed(struct task *task, void (*call)(struct task *task), int draw)
+{
+    const char *name = task->name;
+    Uint32 began = syTmrGetCount();
+
+    call(task);
+    readout_task_time(call, name, began, draw);
+}
+#endif
+
 /* one task's draw, for walk_tasks */
 static void task_draw_one(struct task *task)
 {
@@ -426,7 +442,16 @@ static void task_draw_one(struct task *task)
     task_current_call = draw;
     profile_draw_start(draw);
     if (draw != NULL) {
+#if defined(DREAMCAST) || defined(XBOX)
+        /* the readout's tasks page times each draw */
+        if (!readout_timing) {
+            draw(task);
+        } else {
+            task_timed(task, draw, TRUE);
+        }
+#else
         draw(task);
+#endif
     }
     profile_draw_end(draw);
     task_current_call = NULL;
@@ -728,7 +753,16 @@ static void task_step_one(struct task *task)
     task_current_call = step;
     profile_step_start(step, task->name);
     if (step != NULL) {
+#if defined(DREAMCAST) || defined(XBOX)
+        /* the readout's tasks page times each step */
+        if (!readout_timing) {
+            step(task);
+        } else {
+            task_timed(task, step, FALSE);
+        }
+#else
         step(task);
+#endif
     }
     profile_step_end(step);
     task_current_call = NULL;

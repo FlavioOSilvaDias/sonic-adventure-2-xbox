@@ -41,9 +41,11 @@
 
 #ifdef NONMATCHING
 /* this side turns a vector by zam_vec3_turn_y, zam_vec3_turn_yxz and
- * zam_vec3_turn_zxy, in place of Ninja's matrices. for a finite vector they
- * give the shipped bits, as turn.h says */
+ * zam_vec3_turn_zxy, in place of Ninja's matrices. for a vector shorter than
+ * 10^38 they come near the shipped floats, as turn.h says */
 #include "engine/dc/turn.h"
+/* nearest_touched_within shares collision_nearest's distance test. */
+#include "system/math.h"
 #endif
 
 /* the steps of each player's past that past_pos and past_ang keep */
@@ -783,7 +785,15 @@ static struct task *nearest_touched_within(struct task *task, Angle ang,
         dz = hit_pos->z - pos->z;
         heading = (Angle)(atan2f(dx, dz) * ANGLE_PER_RADIAN);
         if (range >= angle_distance(ang, heading)) {
+#ifdef NONMATCHING
+            /* Two equally close hits can offer different actions.
+             * Keep the first on a rounded tie, as collision_nearest
+             * does. The inline njDistanceP2P estimate can split it. */
+            distance = nearest_distance(shz_vec3_distance_sqr(
+                shz_vec3_deref(pos), shz_vec3_deref(hit_pos)));
+#else
             distance = njDistanceP2P(pos, hit_pos);
+#endif
             if (least > distance) {
                 nearest = hit->task;
                 least = distance;
@@ -931,7 +941,12 @@ Bool player_dir_from_offer(struct task_work *work, struct player *record,
     }
     *dir = work->pos;
     njSubVector(dir, &record->hold_offer->work->pos);
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(dir) <= 0.0F) {
+#else
     if (njScalor(dir) <= 0.0F) {
+#endif
         return FALSE;
     }
     njUnitVector(dir);
@@ -954,7 +969,12 @@ void player_shake_touched(struct task_work *work, struct player_motion *motion,
         return;
     }
     push.y = 0.0F;
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&push) != 0.0F) {
+#else
     if (njScalor(&push) != 0.0F) {
+#endif
         njUnitVector(&push);
     }
     anim = &record->anim;
@@ -1019,7 +1039,12 @@ Bool player_approach_touched(struct task_work *work,
             return FALSE;
         }
         reach += work->collision->shapes->radius;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT (reach > 0) */
+        if (!(reach * reach > njScalor2(&offset))) {
+#else
         if (!(reach > njScalor(&offset))) {
+#endif
             work->pos.x -= away.x;
             work->pos.y -= away.y;
             work->pos.z -= away.z;
@@ -1115,8 +1140,7 @@ Bool player_upright(struct task_work *work)
     up.x = up.z = 0.0F;
     up.y = 1.0F;
 #ifdef NONMATCHING
-    /* for a finite vector, the kernel gives the bits of the matrix calls below,
-     * as engine/dc/turn.h says */
+    /* the kernel turns by SH4ZAM in place of the matrix calls below */
     zam_vec3_turn_yxz(work->ang.x, -work->ang.y, work->ang.z, &up.x, &turned.x);
 #else
     matrix_push_unit();
@@ -1226,9 +1250,8 @@ Bool player_read_stick(struct task_work *work, struct player *record,
                             ahead.y = 0.0F;
                             ahead.z = 0.0F;
 #ifdef NONMATCHING
-                            /* for a finite vector, the kernel gives the bits of
-                             * the matrix calls below, as engine/dc/turn.h
-                             * says */
+                            /* the kernel turns by SH4ZAM in place of the matrix
+                             * calls below */
                             zam_vec3_turn_y(*angle, &ahead.x, &ahead.x);
 #else
                             njPushMatrixEx();
@@ -1300,6 +1323,25 @@ Bool player_count_jump_hold(struct task_work *work, struct player *record)
     return FALSE;
 }
 
+#ifdef NONMATCHING
+/* An offer directly above or below the player can grade a motion
+ * but gives no heading. In that case use the side normal for yaw.
+ * Looking for a new offer walks the player's collision hits. */
+Bool player_push_direction(struct task_work *work, struct player *record,
+                           NJS_VECTOR *away, Bool horizontal)
+{
+    if ((record->hold_offer != NULL || work->collision != NULL) &&
+        player_dir_from_offer(work, record, away) &&
+        (!horizontal || away->x != 0.0F || away->z != 0.0F)) {
+        return TRUE;
+    }
+    /* collision_get_normal writes only x and z. */
+    away->y = 0.0F;
+    return work->collision != NULL && collision_get_normal(work, away) &&
+           (away->x != 0.0F || away->z != 0.0F);
+}
+#endif
+
 int player_face_offer(struct task_work *work, struct player_motion *motion,
                       struct player *record)
 {
@@ -1307,9 +1349,16 @@ int player_face_offer(struct task_work *work, struct player_motion *motion,
     Angle ang = work->ang.y;
     Angle turn;
 
+#ifdef NONMATCHING
+    /* Without a contact the image takes atan2f of two unset words. */
+    if (!player_push_direction(work, record, &away, TRUE)) {
+        return PLAYER_WALL_NONE;
+    }
+#else
     if (!player_dir_from_offer(work, record, &away)) {
         collision_get_normal(work, &away);
     }
+#endif
     turn = angle_distance(ang,
                           (Angle)(atan2f(-away.z, -away.x) * ANGLE_PER_RADIAN));
     if (turn > TURN_AWAY) {
@@ -1331,8 +1380,14 @@ int player_stick_into_wall(struct task_work *work, struct player *record)
     Angle angle;
     Angle turn;
 
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&record->wall_normal) == 0.0F ||
+        !player_read_stick(work, record, &angle, NULL)) {
+#else
     if (njScalor(&record->wall_normal) == 0.0F ||
         !player_read_stick(work, record, &angle, NULL)) {
+#endif
         return PLAYER_WALL_NONE;
     }
     turn = angle_distance(
@@ -1357,7 +1412,12 @@ int player_face_wall(struct task_work *work, struct player *record)
     Angle ang;
     Angle turn;
 
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&record->wall_normal) == 0.0F) {
+#else
     if (njScalor(&record->wall_normal) == 0.0F) {
+#endif
         return PLAYER_WALL_NONE;
     }
     ang = work->ang.y;
@@ -1386,9 +1446,16 @@ int player_stick_into_offer(struct task_work *work, struct player *record)
         !player_read_stick(work, record, &angle, NULL)) {
         return PLAYER_WALL_NONE;
     }
+#ifdef NONMATCHING
+    /* Without a direction even a full stroke cannot start a push. */
+    if (!player_push_direction(work, record, &away, TRUE)) {
+        return PLAYER_WALL_NONE;
+    }
+#else
     if (!player_dir_from_offer(work, record, &away)) {
         collision_get_normal(work, &away);
     }
+#endif
     turn = angle_distance(angle,
                           (Angle)(atan2f(-away.z, -away.x) * ANGLE_PER_RADIAN));
     if (turn > TURN_AWAY) {
@@ -1410,18 +1477,34 @@ int player_move_into_offer(struct task_work *work, struct player_motion *motion,
     NJS_VECTOR back;
     Angle turn;
 
+#ifdef NONMATCHING
+    /* Keep the direction in dir. Reversing the velocity overwrites
+     * all three components of back. */
+    if (!player_push_direction(work, record, &dir, FALSE)) {
+        return PLAYER_WALL_NONE;
+    }
+#else
     if (!player_dir_from_offer(work, record, &back)) {
         collision_get_normal(work, &back);
     }
+#endif
     back.x = -motion->spd.x;
     back.y = -motion->spd.y;
     back.z = -motion->spd.z;
+#ifdef NONMATCHING
+    /* A stationary player has no approach angle. */
+    if (njScalor2(&back) == 0.0F) {
+        return PLAYER_WALL_NONE;
+    }
+    njUnitVector(&back);
+#else
     if (njScalor(&back) != 0.0F) {
         njUnitVector(&back);
     }
-    /* @bug uninitialized: the motion is measured against dir, which no path
-     * sets. the way from the offer or the wall went into back, and the
-     * motion's reverse then overwrote it (0x8c03a3c0) */
+#endif
+    /* @bug uninitialized: the image measures motion against an unset
+     * dir. The direction went into back, which the reversed velocity
+     * overwrote at 0x8c03a3c0. */
     /* NOLINTBEGIN(clang-diagnostic-uninitialized) */
     turn = (Angle)(acosf(njInnerProduct(&dir, &back)) * ANGLE_PER_RADIAN);
     /* NOLINTEND(clang-diagnostic-uninitialized) */
@@ -1827,12 +1910,16 @@ void player_accel_ground(struct task_work *work, struct player_motion *motion,
 
         /* a stick into the wall the player touches steers along the line
          * where the wall meets the ground */
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&record->wall_normal) > 0.0F) {
+#else
         if (njScalor(&record->wall_normal) > 0.0F) {
+#endif
             ahead.x = 1.0F;
             ahead.y = ahead.z = 0.0F;
 #ifdef NONMATCHING
-            /* for a finite vector, the kernel gives the bits of the matrix
-             * calls below, as engine/dc/turn.h says */
+            /* the kernel turns by SH4ZAM in place of the matrix calls below */
             zam_vec3_turn_yxz(work->ang.x, -angle, work->ang.z, &ahead.x,
                               &dir.x);
 #else
@@ -2260,7 +2347,13 @@ static void player_accel_cling(struct task_work *work,
                 do {
                     gravity = world_gravity;
                     spd = motion->spd;
+#ifdef NONMATCHING
+                    /* faster: compare squared magnitude without FSQRT */
+                    if (njScalor2(&spd) >
+                        record->consts.trot_speed * record->consts.trot_speed) {
+#else
                     if (njScalor(&spd) > record->consts.trot_speed) {
+#endif
                         njUnitVector(&spd);
                         if (njInnerProduct(&world_gravity, &spd) <
                             RISING_STEEP) {
@@ -2745,11 +2838,39 @@ void player_accel_push(struct task_work *work, struct player_motion *motion,
     NJS_VECTOR acc;
     Float limit;
     int dir;
+#ifdef NONMATCHING
+    /* One sample supplies both the grade and the acceleration. */
+    Angle stick;
+    Bool active;
+#else
     int grade;
+#endif
 
     if (work->flags & PLAYER_WORK_NO_CONTROL) {
         return;
     }
+#ifdef NONMATCHING
+    /* Read the stroke with the stick and take the heading once. The
+     * same turn decides whether to push or pull and where to face.
+     * With no contact, keep facing the same way and apply drag. */
+    active = player_read_stick(work, record, &stick, &accel);
+    dir = 0;
+    if (player_push_direction(work, record, &acc, TRUE)) {
+        Angle heading = (Angle)(atan2f(-acc.z, -acc.x) * ANGLE_PER_RADIAN);
+
+        if (active) {
+            Angle turn = angle_distance(stick, heading);
+
+            if (turn <= TURN_ASKEW) {
+                dir = 1;
+            } else if (turn > TURN_AWAY) {
+                dir = -1;
+            }
+        }
+        motion->aim_y = heading & ANGLE_MASK;
+        work->ang.y = motion->aim_y;
+    }
+#else
     grade = player_stick_into_offer(work, record);
     if (grade >= PLAYER_WALL_HEAD_ON) {
         dir = 1;
@@ -2764,18 +2885,25 @@ void player_accel_push(struct task_work *work, struct player_motion *motion,
     motion->aim_y =
         (Angle)(atan2f(-acc.z, -acc.x) * ANGLE_PER_RADIAN) & ANGLE_MASK;
     work->ang.y = motion->aim_y;
+#endif
     acc.x = acc.y = acc.z = 0.0F;
     acc.x += world_gravity.x * record->consts.gravity;
     acc.y += world_gravity.y * record->consts.gravity;
     acc.z += world_gravity.z * record->consts.gravity;
     turn_from_world(work, &acc);
     acc.x += record->consts.resist.x * record->spd.x;
+#ifdef NONMATCHING
+    /* A nonzero dir already has the stroke from player_read_stick. */
+    accel =
+        dir ? record->consts.ground_accel * accel : record->consts.ground_drag;
+#else
     if (dir == 0) {
         accel = record->consts.ground_drag;
     } else {
         player_read_stick(work, record, NULL, &accel);
         accel = record->consts.ground_accel * accel;
     }
+#endif
     acc.x += accel;
     if (record->spd.x == 0.0F) {
         limit = acc.y * record->consts.still_grip;
@@ -2916,8 +3044,18 @@ void player_accel_climb(struct task_work *work, struct player_motion *motion,
             }
         } else {
             player_read_stick(work, record, &angle, &strength);
+#ifdef NONMATCHING
+            /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+            {
+                shz_sincos_t sincos = shz_sincosu16((Uint16)angle);
+
+                x = strength * sincos.sin;
+                y = strength * sincos.cos;
+            }
+#else
             x = strength * njSin(angle);
             y = strength * njCos(angle);
+#endif
             acc.x = -(y * 0.8F);
             if (acc.x > 1.0F) {
                 acc.x = 1.0F;
@@ -3197,7 +3335,12 @@ void player_accel_board_air(struct task_work *work,
             njCalcVector(NULL, &down, &down);
             njPopMatrixEx();
             down.y = 0.0F;
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&down) > 0.01F * 0.01F) {
+#else
             if (njScalor(&down) > 0.01F) {
+#endif
                 motion->aim_y = angle_approach(
                     work->ang.y,
                     (Angle)(atan2f(down.z, down.x) * ANGLE_PER_RADIAN), 0x200);
@@ -3500,11 +3643,23 @@ void player_accel_launched(struct task_work *work, struct player_motion *motion,
     turn_from_world(work, &acc);
     if (work->flags & PLAYER_WORK_GROUNDED) {
         ball = record->ball;
+#ifdef NONMATCHING
+        /* faster: SH4ZAM multiplies by FSRRA of the divisor's square, 1 over
+         * its magnitude, in place of FDIV. every character's top_speed is above
+         * 0, and so is each that a speed-up or the light attack's charge
+         * sets */
+        scale = shz_divf_fsrra(record->consts.gravity * (5.0F / 7.0F),
+                               record->consts.top_speed);
+        push.x = ball->hit.normal_speed.x * scale;
+        push.y = ball->hit.normal_speed.y * scale;
+        push.z = ball->hit.normal_speed.z * scale;
+#else
         scale =
             record->consts.top_speed / (record->consts.gravity * (5.0F / 7.0F));
         push.x = ball->hit.normal_speed.x / scale;
         push.y = ball->hit.normal_speed.y / scale;
         push.z = ball->hit.normal_speed.z / scale;
+#endif
         ball->hit.normal_speed.y = 0.0F;
         ball->hit.normal_speed.x = 0.0F;
         ball->hit.normal_speed.z = 0.0F;
@@ -3593,11 +3748,23 @@ void player_accel_roll(struct task_work *work, struct player_motion *motion,
     }
     if (work->flags & PLAYER_WORK_GROUNDED) {
         ball = record->ball;
+#ifdef NONMATCHING
+        /* faster: SH4ZAM multiplies by FSRRA of the divisor's square, 1 over
+         * its magnitude, in place of FDIV. every character's top_speed is above
+         * 0, and so is each that a speed-up or the light attack's charge
+         * sets */
+        scale = shz_divf_fsrra(record->consts.gravity * (5.0F / 7.0F),
+                               record->consts.top_speed);
+        push.x = ball->hit.normal_speed.x * scale;
+        push.y = ball->hit.normal_speed.y * scale;
+        push.z = ball->hit.normal_speed.z * scale;
+#else
         scale =
             record->consts.top_speed / (record->consts.gravity * (5.0F / 7.0F));
         push.x = ball->hit.normal_speed.x / scale;
         push.y = ball->hit.normal_speed.y / scale;
         push.z = ball->hit.normal_speed.z / scale;
+#endif
         ball->hit.normal_speed.y = 0.0F;
         ball->hit.normal_speed.x = 0.0F;
         ball->hit.normal_speed.z = 0.0F;
@@ -3755,7 +3922,13 @@ static void player_roll_downhill(struct task_work *work,
     }
     down = world_gravity;
     spd = motion->spd;
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&spd) >
+        record->consts.trot_speed * record->consts.trot_speed) {
+#else
     if (njScalor(&spd) > record->consts.trot_speed) {
+#endif
         njUnitVector(&spd);
         if (njInnerProduct(&world_gravity, &spd) < RISING_STEEP) {
             return;
@@ -3798,7 +3971,13 @@ Float player_turn_along_slope(struct task_work *work,
     if (record->stick_lock == 0 && !(record->ground_flags & WORLD_UPRIGHT)) {
         down = world_gravity;
         spd = motion->spd;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&spd) >
+            record->consts.trot_speed * record->consts.trot_speed) {
+#else
         if (njScalor(&spd) > record->consts.trot_speed) {
+#endif
             njUnitVector(&spd);
             if (njInnerProduct(&world_gravity, &spd) < RISING_STEEP) {
                 return 0.0F;
@@ -3870,7 +4049,13 @@ static void player_steer_downhill(struct task_work *work,
     }
     down = world_gravity;
     spd = motion->spd;
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&spd) >
+        record->consts.trot_speed * record->consts.trot_speed) {
+#else
     if (njScalor(&spd) > record->consts.trot_speed) {
+#endif
         njUnitVector(&spd);
         if (njInnerProduct(&world_gravity, &spd) < RISING_STEEP) {
             return;
@@ -3918,7 +4103,12 @@ void player_slide_downhill(struct task_work *work, struct player_motion *motion,
         plane.vy = record->ground_normal.y;
         plane.vz = record->ground_normal.z;
         njDistanceP2PL(&world_gravity, &plane, &slide);
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&slide) != 0.0F) {
+#else
         if (njScalor(&slide) != 0.0F) {
+#endif
             njUnitVector(&slide);
         } else {
             slide = world_gravity;
@@ -3940,7 +4130,12 @@ void player_slide_downhill(struct task_work *work, struct player_motion *motion,
     player_limit_speed(work, motion, record);
     player_stop_creep(work, motion, record);
     slide = motion->spd;
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&slide) != 0.0F) {
+#else
     if (njScalor(&slide) != 0.0F) {
+#endif
         njUnitVector(&slide);
         angle = (Angle)(atan2f(slide.z, slide.x) * ANGLE_PER_RADIAN);
         motion->aim_y = angle;
@@ -4560,7 +4755,12 @@ static void player_slide_along_wall(struct task_work *work,
     if (!(work->flags & PLAYER_WORK_GROUNDED)) {
         return;
     }
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&motion->spd) < 1.0F) {
+#else
     if (njScalor(&motion->spd) < 1.0F) {
+#endif
         return;
     }
     if (record->spd.y > 0.0F) {
@@ -4593,7 +4793,12 @@ static void player_slide_along_wall(struct task_work *work,
     normal.y = player_slide_y;
 #endif
     collision_get_normal(work, &normal);
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&normal) == 0.0F) {
+#else
     if (njScalor(&normal) == 0.0F) {
+#endif
         normal.x = 0.0F;
         normal.y = 0.0F;
         normal.z = 0.0F;
@@ -4614,7 +4819,12 @@ static void player_slide_along_wall(struct task_work *work,
         ground.vz = record->ground_normal.z;
         njDistancePL2PL(&wall, &ground, &line);
         before = motion->spd;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&before) != 0.0F) {
+#else
         if (njScalor(&before) != 0.0F) {
+#endif
             njUnitVector(&before);
         }
         if (njInnerProduct((NJS_VECTOR *)&line.vx, &before) < 0.0F) {
@@ -4647,6 +4857,12 @@ static void player_slide_along_wall(struct task_work *work,
 /* how far a WORK_ID_STOP_RUN task's ang.y may lie from the player's heading for
  * the task to stop it */
 #define STOP_RUN_TURN 0x3000
+
+#ifdef NONMATCHING
+/* the shape player_collide takes where a pusher's index lies past its
+ * shapes: a sphere of radius 0, which nothing writes */
+static struct collision_shape no_shape;
+#endif
 
 int player_collide(struct task_work *work, struct player_motion *motion,
                    struct player *record)
@@ -4682,7 +4898,30 @@ int player_collide(struct task_work *work, struct player_motion *motion,
         touched = player_last_side_pusher(work, record)->work->collision;
         /* @hack redundant: the pusher's work, which nothing reads */
         pusher = touched->owner->work;
+        /* @bug memory: reads past the pusher's shapes. it indexes them by
+         * the pusher's own last touch's hit_shape, the index of a shape in
+         * the record the pusher touched, where a SOLIDBOX has one shape.
+         * MOV.W @(R0,R10),R8 at 0x8c03fbae reads that index, and 0x8c03fbc4
+         * adds it, times the 48 bytes of a shape, to the shapes */
+#ifdef NONMATCHING
+        /* this side bounds the read. an index that names one of the
+         * pusher's shapes reads that one, as the image does. past them the
+         * image reads what the heap holds after the shapes. a run of
+         * Mission Street nearly always finds there a shape that neither
+         * turns the player nor stops it: a form past SHAPE_UNK_10, or a
+         * sphere no larger than the player. once it finds otherwise: at its
+         * step 1169 the bytes read as a cylinder of radius 212 beside a
+         * SOLIDBOX, which turns Tails's mech by nearly a quarter turn. past
+         * the shapes this side takes no_shape, a sphere of radius 0, which
+         * acts as those bytes nearly always do */
+        if (touched->hit_shape >= 0 && touched->hit_shape < touched->count) {
+            shape = &touched->shapes[touched->hit_shape];
+        } else {
+            shape = &no_shape;
+        }
+#else
         shape = &touched->shapes[touched->hit_shape];
+#endif
         dir = motion->spd;
         /* @bug uninitialized: collision_get_normal sets the normal's x and
          * z alone, and the length, the unit vector and wall_normal then take
@@ -4710,7 +4949,12 @@ int player_collide(struct task_work *work, struct player_motion *motion,
         normal.y = collide_y;
 #endif
         collision_get_normal(work, &normal);
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (shz_vec3_magnitude_sqr(shz_vec3_deref(&normal.x)) == 0.0F) {
+#else
         if (njScalor(&normal) == 0.0F) {
+#endif
             normal.x = 0.0F;
             normal.y = 0.0F;
             normal.z = 0.0F;
@@ -4718,7 +4962,12 @@ int player_collide(struct task_work *work, struct player_motion *motion,
             njUnitVector(&normal);
         }
         record->wall_normal = normal;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (shz_vec3_magnitude_sqr(shz_vec3_deref(&dir.x)) == 0.0F) {
+#else
         if (njScalor(&dir) == 0.0F) {
+#endif
             dir.x = 0.0F;
             dir.y = 0.0F;
             dir.z = 0.0F;
@@ -4750,7 +4999,15 @@ int player_collide(struct task_work *work, struct player_motion *motion,
                 x = dir.x;
                 z = dir.z;
                 across = njSqrt((x * x) + (z * z));
+#ifdef NONMATCHING
+                /* faster: SH4ZAM multiplies by FSRRA of the divisor's square, 1
+                 * over its magnitude, in place of FDIV. reach, the sum of the
+                 * two shapes' radii, is above 0 */
+                turn = (Angle)(acosf(shz_divf_fsrra(across, reach)) *
+                               ANGLE_PER_RADIAN);
+#else
                 turn = (Angle)(acosf(across / reach) * ANGLE_PER_RADIAN);
+#endif
                 from = (Angle)(atan2f(normal.z, normal.x) * ANGLE_PER_RADIAN) +
                        HALF_TURN;
                 if (angle_difference(from, (Angle)(atan2f(dir.z, dir.x) *
@@ -4794,7 +5051,13 @@ int player_collide(struct task_work *work, struct player_motion *motion,
                     dir.x += normal.x;
                     dir.y = 0.0F;
                     dir.z += normal.z;
+#ifdef NONMATCHING
+                    /* faster: compare squared magnitude without FSQRT */
+                    if (shz_vec3_magnitude_sqr(shz_vec3_deref(&dir.x)) !=
+                        0.0F) {
+#else
                     if (njScalor(&dir) != 0.0F) {
+#endif
                         njUnitVector(&dir);
                         motion->spd.x = record->spd.x * dir.x;
                         motion->spd.z = record->spd.x * dir.z;
@@ -4803,15 +5066,25 @@ int player_collide(struct task_work *work, struct player_motion *motion,
                     }
                 } else {
 #ifdef NONMATCHING
-                    /* this side repairs this slide's read: on the path
-                     * traced, player_action_flags' call of
-                     * player_offer_flags has pushed its return address into
-                     * the word that player_slide_y stands for. the address
-                     * lies within 2^-101 of 0 as a float, and turns the
-                     * slide as 0 does */
-                    player_slide_y = 0.0F;
+                    /* this side keeps the slide's read: on the path traced,
+                     * player_action_flags' call of player_offer_flags has
+                     * pushed its return address into the word that
+                     * player_slide_y stands for. the address lies below 0
+                     * as a float, as POINTER_AS_FLOAT does, and that sign
+                     * can turn the slide. a run of White Jungle meets it
+                     * at its step 148: there the slide's line takes a z of
+                     * 0.842 times this y, and that z's sign alone sets
+                     * which way vector_angle turns the player about the
+                     * ground's normal. a y of 0 turns him the other way */
+                    player_slide_y = POINTER_AS_FLOAT;
 #endif
                     player_slide_along_wall(work, motion, record);
+#ifdef NONMATCHING
+                    /* the word holds the address through this slide alone,
+                     * so the stand-in is 0 again for any other slide, a
+                     * normal that lies level */
+                    player_slide_y = 0.0F;
+#endif
                 }
             }
         }
@@ -5253,7 +5526,12 @@ static int player_collide_world(struct task_work *work,
                 push.y = ball->hit.point.y + ball->hit.speed.y - ball->pos.y;
             }
             push.z = ball->hit.point.z + ball->hit.speed.z - ball->pos.z;
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&push) != 0.0F) {
+#else
             if (njScalor(&push) != 0.0F) {
+#endif
                 njUnitVector(&push);
                 if (record->spd.x >= 0.0F) {
                     move.x = 1.0F;
@@ -5285,7 +5563,12 @@ static int player_collide_world(struct task_work *work,
                 break;
             }
             move = motion->spd;
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&move) != 0.0F) {
+#else
             if (njScalor(&move) != 0.0F) {
+#endif
                 njUnitVector(&move);
                 push.x = ball->hit.point.x + ball->hit.speed.x - ball->pos.x +
                          normal.x;
@@ -5293,7 +5576,13 @@ static int player_collide_world(struct task_work *work,
                          normal.y;
                 push.z = ball->hit.point.z + ball->hit.speed.z - ball->pos.z +
                          normal.z;
+#ifdef NONMATCHING
+                /* faster: compare squared magnitude without FSQRT (length is
+                 * unused after this test) */
+                if (njScalor2(&push) > 1.0F) {
+#else
                 if ((length = njScalor(&push)) != 0.0F && length > 1.0F) {
+#endif
                     njUnitVector(&push);
                     if (njInnerProduct(&push, &move) < 0.0F) {
                         mask &= ~MASK_INTO;
@@ -5326,7 +5615,12 @@ static int player_collide_world(struct task_work *work,
             move = ((struct ball_hit_view *)ball)->speed;
             push = ((struct ball_hit_view *)ball)->point;
             njSubVector(&push, &work->pos);
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&move) <= 0.0F ||
+#else
             if (njScalor(&move) <= 0.0F ||
+#endif
                 ((record->last_flags & PLAYER_WORK_GROUNDED) &&
                  njInnerProduct(&push, &move) > 0.0F)) {
                 mask |= MASK_NO_STEP;
@@ -5350,7 +5644,13 @@ static int player_collide_world(struct task_work *work,
              (record->last_flags & PLAYER_WORK_GROUNDED)) &&
             ((mask & MASK_NO_STEP) ||
              player_step_up(record->slot, work, ball, entry))) {
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&motion->spd) >= record->consts.running_speed *
+                                               record->consts.running_speed &&
+#else
             if (njScalor(&motion->spd) >= record->consts.running_speed &&
+#endif
                 ((work->mode != PLAYER_MODE_JUMP &&
                   !(entry->flags & WORLD_UPRIGHT)) ||
                  (work->mode == PLAYER_MODE_JUMP &&
@@ -5467,7 +5767,12 @@ static int player_collide_world(struct task_work *work,
                 record->ground_normal = ball->hit.normal;
                 if (entry->flags & WORLD_UPRIGHT) {
                     position = ball->hit.speed;
+#ifdef NONMATCHING
+                    /* faster: compare squared magnitude without FSQRT */
+                    if (njScalor2(&position) != 0.0F) {
+#else
                     if (njScalor(&position) != 0.0F) {
+#endif
                         length = njScalor(&ball->speed);
                         njUnitVector(&position);
                         ball->hit.speed.x = position.x * length;
@@ -5696,7 +6001,12 @@ static int player_step_up(int slot, struct task_work *work,
         angle = vector_angle(&ball->up, &ball->hit.normal, NULL);
         if (angle >= STAND_SLOPE_TURN) {
             dir = ball->hit.speed;
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&dir) >= 1.0F) {
+#else
             if (njScalor(&dir) >= 1.0F) {
+#endif
                 njUnitVector(&dir);
                 length = njScalor(&ball->speed);
                 ball->speed.x = dir.x * length;
@@ -5711,10 +6021,20 @@ static int player_step_up(int slot, struct task_work *work,
         ball->radius = STEP_RADIUS_FAST;
     } else if (record->consts.trot_speed <= record->spd.x &&
                record->spd.x <= record->consts.full_speed) {
+#ifdef NONMATCHING
+        /* faster: SH4ZAM multiplies by FSRRA of the divisor's square, 1 over
+         * its magnitude, in place of FDIV. the arm above takes an spd.x of
+         * full_speed or more, so here full_speed lies above trot_speed */
+        ball->radius = shz_divf_fsrra(record->spd.x - record->consts.trot_speed,
+                                      record->consts.full_speed -
+                                          record->consts.trot_speed) +
+                       STEP_RADIUS_SLOW;
+#else
         ball->radius =
             ((record->spd.x - record->consts.trot_speed) /
              (record->consts.full_speed - record->consts.trot_speed)) +
             STEP_RADIUS_SLOW;
+#endif
     } else if (record->spd.x < record->consts.trot_speed) {
         /* @hack redundant: two arms that set the same radius, where one
          * would do */
@@ -5744,8 +6064,8 @@ static int player_step_up(int slot, struct task_work *work,
             }
             if (!upright_ground || (work->flags & PLAYER_WORK_ON_PATH)) {
 #ifdef NONMATCHING
-                /* for a finite vector, the kernel gives the bits of the matrix
-                 * calls below, as engine/dc/turn.h says */
+                /* the kernel turns by SH4ZAM in place of the matrix
+                 * calls below */
                 zam_vec3_turn_yxz(ball->hit.ang_x, -work->ang.y,
                                   ball->hit.ang_z, &radius.x, &radius.x);
 #else
@@ -5834,7 +6154,12 @@ static int player_hit_wall(struct task_work *work, NJS_VECTOR *spd,
         way.x = from->x - work->pos.x;
         way.y = from->y - work->pos.y;
         way.z = from->z - work->pos.z;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&way) != 0.0F) {
+#else
         if (njScalor(&way) != 0.0F) {
+#endif
             njUnitVector(&way);
             turn = vector_angle(&way, &ball->hit.normal, NULL);
             if (flags & GROUND_DEFLECTS) {
@@ -5884,7 +6209,12 @@ static int player_hit_wall(struct task_work *work, NJS_VECTOR *spd,
             way.y = -spd->y;
             way.z = -spd->z;
         }
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&way) != 0.0F) {
+#else
         if (njScalor(&way) != 0.0F) {
+#endif
             njUnitVector(&way);
             turn = vector_angle(&way, &ball->hit.normal, NULL);
             facing = njInnerProduct(&way, &ball->hit.normal);
@@ -5955,10 +6285,16 @@ static int player_hit_wall(struct task_work *work, NJS_VECTOR *spd,
     }
     if ((work->mode == PLAYER_MODE_SONIC_HOMING ||
          work->mode == PLAYER_MODE_FALL) &&
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT and drop the dead
+         * njScalor call below */
+        njScalor2(&ball->hit.speed) > FALL_HIT_SPEED * FALL_HIT_SPEED) {
+#else
         njScalor(&ball->hit.speed) > FALL_HIT_SPEED) {
         /* @hack redundant: a length that nothing reads, where no call would
          * do */
         njScalor(&ball->hit.speed);
+#endif
         njUnitVector(&ball->hit.speed);
         ball->hit.speed.x *= FALL_HIT_SPEED;
         ball->hit.speed.y *= FALL_HIT_SPEED;
@@ -5995,7 +6331,12 @@ static int unmasked_push_off_wall(struct task_work *work, NJS_VECTOR *spd,
         way.x = from->x - work->pos.x;
         way.y = from->y - work->pos.y;
         way.z = from->z - work->pos.z;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&way) != 0.0F) {
+#else
         if (njScalor(&way) != 0.0F) {
+#endif
             njUnitVector(&way);
             turn = vector_angle(&way, &ball->hit.normal, NULL);
             /* @hack spelling: each arm deflects the player itself, where one
@@ -6010,7 +6351,12 @@ static int unmasked_push_off_wall(struct task_work *work, NJS_VECTOR *spd,
             way.x = -spd->x;
             way.y = -spd->y;
             way.z = -spd->z;
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&way) == 0.0F) {
+#else
             if (njScalor(&way) == 0.0F) {
+#endif
                 return result;
             }
             njUnitVector(&way);
@@ -6025,7 +6371,12 @@ static int unmasked_push_off_wall(struct task_work *work, NJS_VECTOR *spd,
         way.x = -spd->x;
         way.y = -spd->y;
         way.z = -spd->z;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&way) != 0.0F) {
+#else
         if (njScalor(&way) != 0.0F) {
+#endif
             njUnitVector(&way);
             turn = vector_angle(&way, &ball->hit.normal, NULL);
             /* @hack redundant: an inner product that nothing reads, where no
@@ -6132,7 +6483,12 @@ static void ball_drop(struct player_motion *motion, struct player *record,
                      * again */
                     if (dot > DROP_WALL_LOW && dot < DROP_WALL_HIGH) {
                         spd = motion->spd;
+#ifdef NONMATCHING
+                        /* faster: compare squared magnitude without FSQRT */
+                        if (njScalor2(&spd) == 0.0F) {
+#else
                         if (njScalor(&spd) == 0.0F) {
+#endif
                             spd.y = 0.0F;
                         } else {
                             njUnitVector(&spd);
@@ -6145,7 +6501,15 @@ static void ball_drop(struct player_motion *motion, struct player *record,
                     } else if (record->spd.x <= record->consts.running_speed) {
                         snap *= DROP_SLOW;
                     } else if (record->last_flags & PLAYER_WORK_GROUNDED) {
+#ifdef NONMATCHING
+                        /* faster: SH4ZAM multiplies by FSRRA of the divisor's
+                         * square, 1 over its magnitude, in place of FDIV. every
+                         * character's full_speed is above 0 */
+                        snap *= shz_divf_fsrra(record->spd.x,
+                                               record->consts.full_speed);
+#else
                         snap *= record->spd.x / record->consts.full_speed;
+#endif
                     }
                 }
             }
@@ -6256,7 +6620,12 @@ static Bool player_ride_task(struct task_work *work, struct player *record,
     work->ang.x = (Uint16)(work->ang.x + force->turn.x);
     work->ang.y = (Uint16)(work->ang.y + force->turn.y);
     work->ang.z = (Uint16)(work->ang.z + force->turn.z);
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&force->speed) == 0.0F) {
+#else
     if (njScalor(&force->speed) == 0.0F) {
+#endif
         return FALSE;
     }
     return TRUE;
@@ -6443,7 +6812,12 @@ static int ball_stop_at_walls(struct task_work *work,
             contact_flags[i] |= CONTACT_GROUND;
         } else {
             dir = ball->speed;
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&dir) != 0.0F) {
+#else
             if (njScalor(&dir) != 0.0F) {
+#endif
                 njUnitVector(&dir);
             }
             if ((facing = njInnerProduct(&dir, &contact->hit.normal)) < 0.0F) {
@@ -6477,7 +6851,12 @@ static int ball_stop_at_walls(struct task_work *work,
                     speed = njInnerProduct(&ball->speed, &contact->hit.normal);
                     if (speed < -WALL_SLAM_SPEED) {
                         limit = record->consts.running_speed;
+#ifdef NONMATCHING
+                        /* faster: compare squared magnitude without FSQRT */
+                        if (njScalor2(&motion->spd) > limit * limit) {
+#else
                         if (njScalor(&motion->spd) > limit) {
+#endif
                             njUnitVector(&motion->spd);
                             motion->spd.x *= limit;
                             motion->spd.y *= limit;
@@ -6509,7 +6888,12 @@ static int ball_stop_at_walls(struct task_work *work,
             !(world->flags & GROUND_DEFLECTS)) {
             limit = record->consts.trot_speed * WEDGED_SHARE;
             ball->speed.x = ball->speed.y = ball->speed.z = 0.0F;
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&motion->spd) > limit * limit) {
+#else
             if (njScalor(&motion->spd) > limit) {
+#endif
                 njUnitVector(&motion->spd);
                 motion->spd.x *= limit;
                 motion->spd.y *= limit;
@@ -6518,7 +6902,12 @@ static int ball_stop_at_walls(struct task_work *work,
             return PLAYER_BUMPED;
         }
         if (length > distances[nearest]) {
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&ball->speed) == 0.0F) {
+#else
             if (njScalor(&ball->speed) == 0.0F) {
+#endif
                 ball->speed.x = ball->speed.y = ball->speed.z = 0.0F;
             } else {
                 njUnitVector(&ball->speed);
@@ -6574,7 +6963,12 @@ static Bool unmasked_stop_at_walls(struct task_work *work,
             continue;
         }
         dir = ball->speed;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&dir) != 0.0F) {
+#else
         if (njScalor(&dir) != 0.0F) {
+#endif
             njUnitVector(&dir);
         }
         if (turn >= CEILING_TURN) {
@@ -6615,7 +7009,12 @@ static Bool unmasked_stop_at_walls(struct task_work *work,
              * the if's end would do */
             length = njScalor(&ball->speed);
             if (length > distances[nearest]) {
+#ifdef NONMATCHING
+                /* faster: compare squared magnitude without FSQRT */
+                if (njScalor2(&ball->speed) == 0.0F) {
+#else
                 if (njScalor(&ball->speed) == 0.0F) {
+#endif
                     ball->speed.x = ball->speed.y = ball->speed.z = 0.0F;
                 } else {
                     njUnitVector(&ball->speed);
@@ -6664,7 +7063,12 @@ static Bool ball_runs_into_wall(struct task_work *work,
             continue;
         }
         dir = ball->speed;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&dir) != 0.0F) {
+#else
         if (njScalor(&dir) != 0.0F) {
+#endif
             njUnitVector(&dir);
         }
         if (turn >= CEILING_TURN) {
@@ -6738,7 +7142,12 @@ static Bool ball_stop_at_ground(struct task_work *work,
             }
         } else {
             dir = ball->speed;
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&dir) != 0.0F) {
+#else
             if (njScalor(&dir) != 0.0F) {
+#endif
                 njUnitVector(&dir);
             }
             if (njInnerProduct(&dir, &contact->hit.normal) < INTO_WALL) {
@@ -6781,7 +7190,12 @@ static Bool ball_stop_at_ground(struct task_work *work,
     if (grounds > 0) {
         length = njScalor(&ball->speed);
         if (length > distances[ground]) {
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&ball->speed) == 0.0F) {
+#else
             if (njScalor(&ball->speed) == 0.0F) {
+#endif
                 ball->speed.x = ball->speed.y = ball->speed.z = 0.0F;
             } else {
                 njUnitVector(&ball->speed);
@@ -6859,7 +7273,12 @@ static int ball_slide_along_walls(struct task_work *work,
             contact_flags[i] |= CONTACT_GROUND;
         } else {
             dir = ball->speed;
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&dir) != 0.0F) {
+#else
             if (njScalor(&dir) != 0.0F) {
+#endif
                 njUnitVector(&dir);
             }
             if ((facing = njInnerProduct(&dir, &contact->hit.normal)) < 0.0F) {
@@ -6892,7 +7311,12 @@ static int ball_slide_along_walls(struct task_work *work,
         (record->last_ground_flags & WORLD_UPRIGHT)) {
         return 0;
     }
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&ball->hit.speed) == 0.0F) {
+#else
     if (njScalor(&ball->hit.speed) == 0.0F) {
+#endif
         ball->hit.speed.x = ball->hit.speed.y = ball->hit.speed.z = 0.0F;
         return 0;
     } else {
@@ -6907,7 +7331,12 @@ static int ball_slide_along_walls(struct task_work *work,
         back.x = -motion->spd.x;
         back.y = -motion->spd.y;
         back.z = -motion->spd.z;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&back) == 0.0F) {
+#else
         if (njScalor(&back) == 0.0F) {
+#endif
             return 0;
         }
         njUnitVector(&back);
@@ -6928,7 +7357,12 @@ static int ball_slide_along_walls(struct task_work *work,
             return PLAYER_BUMPED;
         }
         njOuterProduct(&ball->hit.speed, &record->wall_normal, &axis);
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&axis) == 0.0F) {
+#else
         if (njScalor(&axis) == 0.0F) {
+#endif
             axis = ball->up;
         } else {
             njUnitVector(&axis);
@@ -6947,7 +7381,12 @@ static int ball_slide_along_walls(struct task_work *work,
         across.vz = axis.z;
         njDistancePL2PL(&wall, &across, &line);
         dir = ball->hit.speed;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&dir) != 0.0F) {
+#else
         if (njScalor(&dir) != 0.0F) {
+#endif
             njUnitVector(&dir);
         }
         if (njInnerProduct((NJS_VECTOR *)&line.vx, &dir) < 0.0F) {
@@ -7031,7 +7470,12 @@ static int unmasked_slide_along_walls(struct task_work *work,
             continue;
         }
         dir = ball->speed;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&dir) != 0.0F) {
+#else
         if (njScalor(&dir) != 0.0F) {
+#endif
             njUnitVector(&dir);
         }
         if (turn >= CEILING_TURN) {
@@ -7068,7 +7512,12 @@ static int unmasked_slide_along_walls(struct task_work *work,
         (record->last_ground_flags & WORLD_UPRIGHT)) {
         return 0;
     }
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&ball->hit.speed) == 0.0F) {
+#else
     if (njScalor(&ball->hit.speed) == 0.0F) {
+#endif
         ball->hit.speed.x = ball->hit.speed.y = ball->hit.speed.z = 0.0F;
         return 0;
     } else {
@@ -7083,11 +7532,21 @@ static int unmasked_slide_along_walls(struct task_work *work,
     back.x = -motion->spd.x;
     back.y = -motion->spd.y;
     back.z = -motion->spd.z;
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&back) == 0.0F) {
+#else
     if (njScalor(&back) == 0.0F) {
+#endif
         return 0;
     }
     njOuterProduct(&ball->hit.speed, &record->wall_normal, &axis);
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&axis) == 0.0F) {
+#else
     if (njScalor(&axis) == 0.0F) {
+#endif
         axis = ball->up;
     } else {
         njUnitVector(&axis);
@@ -7106,7 +7565,12 @@ static int unmasked_slide_along_walls(struct task_work *work,
     across.vz = axis.z;
     njDistancePL2PL(&wall, &across, &line);
     dir = ball->hit.speed;
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&dir) != 0.0F) {
+#else
     if (njScalor(&dir) != 0.0F) {
+#endif
         njUnitVector(&dir);
     }
     if (njInnerProduct((NJS_VECTOR *)&line.vx, &dir) < 0.0F) {
@@ -7167,13 +7631,24 @@ static void player_deflect(struct task_work *work, struct player *record,
         return;
     }
     if (!(record->last_flags & PLAYER_WORK_GROUNDED) &&
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        njScalor2(&record->spd) <=
+            record->consts.trot_speed * record->consts.trot_speed) {
+#else
         njScalor(&record->spd) <= record->consts.trot_speed) {
+#endif
         return;
     }
     if (njOuterProduct(way, &ball->hit.normal, &axis) == 0.0F) {
         return;
     }
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&axis) <= DEFLECT_AXIS_MIN * DEFLECT_AXIS_MIN) {
+#else
     if (njScalor(&axis) <= DEFLECT_AXIS_MIN) {
+#endif
         axis = ball->up;
     } else {
         njUnitVector(&axis);
@@ -7192,7 +7667,12 @@ static void player_deflect(struct task_work *work, struct player *record,
     across.vz = axis.z;
     njDistancePL2PL(&wall, &across, &line);
     before = *way;
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&before) != 0.0F) {
+#else
     if (njScalor(&before) != 0.0F) {
+#endif
         njUnitVector(&before);
     }
     if (njInnerProduct((NJS_VECTOR *)&line.vx, &before) > 0.0F) {
@@ -7216,7 +7696,12 @@ static void player_deflect(struct task_work *work, struct player *record,
         motion->spd.z = speed * line.vz;
     }
     before = ball->speed;
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&before) > DEFLECT_TURN_SPEED * DEFLECT_TURN_SPEED) {
+#else
     if (njScalor(&before) > DEFLECT_TURN_SPEED) {
+#endif
         after = ball->hit.speed;
         njUnitVector(&before);
         njUnitVector(&after);
@@ -7255,7 +7740,13 @@ static void unmasked_deflect(struct task_work *work, struct player *record,
     Float speed;
 
     if (!(record->last_flags & PLAYER_WORK_GROUNDED) &&
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        njScalor2(&record->spd) <=
+            record->consts.trot_speed * record->consts.trot_speed) {
+#else
         njScalor(&record->spd) <= record->consts.trot_speed) {
+#endif
         return;
     }
     if (njOuterProduct(way, &ball->hit.normal, &dir) == 0.0F) {
@@ -7269,7 +7760,12 @@ static void unmasked_deflect(struct task_work *work, struct player *record,
     }
     before = ball->speed;
     after = ball->hit.speed;
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&after) == 0.0F) {
+#else
     if (njScalor(&after) == 0.0F) {
+#endif
         return;
     }
     njUnitVector(&before);
@@ -7281,7 +7777,13 @@ static void unmasked_deflect(struct task_work *work, struct player *record,
     }
     player_motion[record->slot]->aim_y = work->ang.y;
     dir = ball->hit.speed;
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&dir) <
+        UNMASKED_DEFLECT_TURN_SPEED * UNMASKED_DEFLECT_TURN_SPEED) {
+#else
     if (njScalor(&dir) < UNMASKED_DEFLECT_TURN_SPEED) {
+#endif
         return;
     }
     motion = player_motion[record->slot];
@@ -7355,9 +7857,23 @@ int player_collide_climb(struct task_work *work, struct player_motion *motion,
         NJS_VECTOR normal;
         NJS_VECTOR dir;
 
+        /* @bug uninitialized: collision_get_normal sets the normal's x and
+         * z alone, and the facing then takes its y, which no path sets
+         * (0x8c04460e) */
+#ifdef NONMATCHING
+        /* this side repairs the tag with a y of 0, a normal that lies level.
+         * the image's y is a word of the stack that the climb step's calls
+         * before this one leave, which isn't traced */
+        normal.y = 0.0F;
+#endif
         collision_get_normal(work, &normal);
         dir = motion->spd;
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (shz_vec3_magnitude_sqr(shz_vec3_deref(&dir.x)) != 0.0F) {
+#else
         if (njScalor(&dir) != 0.0F) {
+#endif
             njUnitVector(&dir);
         }
         facing = njInnerProduct(&normal, &dir);
@@ -7440,7 +7956,13 @@ int player_collide_climb(struct task_work *work, struct player_motion *motion,
                     }
                     njOuterProduct(&ball->hit.speed, &contact->hit.normal,
                                    &axis);
+#ifdef NONMATCHING
+                    /* faster: compare squared magnitude without FSQRT */
+                    if (shz_vec3_magnitude_sqr(shz_vec3_deref(&axis.x)) ==
+                        0.0F) {
+#else
                     if (njScalor(&axis) == 0.0F) {
+#endif
                         axis = ball->up;
                     } else {
                         njUnitVector(&axis);
@@ -7459,7 +7981,13 @@ int player_collide_climb(struct task_work *work, struct player_motion *motion,
                     across.vz = axis.z;
                     njDistancePL2PL(&wall, &across, &line);
                     dir = ball->hit.speed;
+#ifdef NONMATCHING
+                    /* faster: compare squared magnitude without FSQRT */
+                    if (shz_vec3_magnitude_sqr(shz_vec3_deref(&dir.x)) !=
+                        0.0F) {
+#else
                     if (njScalor(&dir) != 0.0F) {
+#endif
                         njUnitVector(&dir);
                     }
                     if (njInnerProduct((NJS_VECTOR *)&line.vx, &dir) < 0.0F) {
@@ -7530,7 +8058,14 @@ int player_collide_climb(struct task_work *work, struct player_motion *motion,
                                 normal.x = contact->hit.point.x - hit.point.x;
                                 normal.y = contact->hit.point.y - hit.point.y;
                                 normal.z = contact->hit.point.z - hit.point.z;
+#ifdef NONMATCHING
+                                /* faster: compare squared magnitude without
+                                 * FSQRT */
+                                if (shz_vec3_magnitude_sqr(shz_vec3_deref(
+                                        &normal.x)) < 0.0001F * 0.0001F) {
+#else
                                 if (njScalor(&normal) < 0.0001F) {
+#endif
                                     dir.x = up.x - hit.normal.x;
                                     dir.y = up.y - hit.normal.y;
                                     dir.z = up.z - hit.normal.z;
@@ -7559,7 +8094,12 @@ int player_collide_climb(struct task_work *work, struct player_motion *motion,
             if (_builtin_fabsf(normal.y) < 0.001F) {
                 normal.y = 0.0F;
             }
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (shz_vec3_magnitude_sqr(shz_vec3_deref(&normal.x)) == 0.0F) {
+#else
             if (njScalor(&normal) == 0.0F) {
+#endif
                 normal.x = 1.0F;
                 normal.y = normal.z = 0.0F;
             } else {
@@ -7580,8 +8120,17 @@ int player_collide_climb(struct task_work *work, struct player_motion *motion,
             } else {
                 if (normal.y > 0.0F) {
                     axis.x = -normal.x;
+#ifdef NONMATCHING
+                    /* faster: SH4ZAM multiplies by FSRRA of the divisor's
+                     * square, 1 over its magnitude, in place of FDIV. this
+                     * arm's normal.y is above 0 */
+                    axis.y = shz_divf_fsrra((normal.x * normal.x) +
+                                                (normal.z * normal.z),
+                                            normal.y);
+#else
                     axis.y = ((normal.x * normal.x) + (normal.z * normal.z)) /
                              normal.y;
+#endif
                     axis.z = -normal.z;
                 } else {
                     axis.x = normal.x;
@@ -7736,9 +8285,16 @@ static int player_collide_unmasked(struct task_work *work,
     record->last_flags = work->flags;
     work->flags &= ~PLAYER_WORK_ON_GROUND;
     matrix_push_unit();
+#ifdef NONMATCHING
+    /* faster: SH4ZAM's fused turn about z, x and y, in the order of the calls
+     * below, from one batch of FSCAs and three FTRVs */
+    shz_xmtrx_rotate_zxy_u16((Uint16)work->ang.z, (Uint16)work->ang.x,
+                             (Uint16)(-work->ang.y));
+#else
     njRotateZ(NULL, work->ang.z);
     njRotateX(NULL, work->ang.x);
     njRotateY(NULL, -work->ang.y);
+#endif
     position.x = position.z = 0.0F;
     position.y = 1.0F;
     ball->hit.ang_x = work->ang.x;
@@ -7906,9 +8462,18 @@ static int player_collide_unmasked(struct task_work *work,
                 }
                 if (!result) {
                     matrix_push_unit();
+#ifdef NONMATCHING
+                    /* faster: SH4ZAM's fused turn about z, x and y, in the
+                     * order of the calls below, from one batch of FSCAs and
+                     * three FTRVs */
+                    shz_xmtrx_rotate_zxy_u16((Uint16)work->ang.z,
+                                             (Uint16)work->ang.x,
+                                             (Uint16)(-work->ang.y));
+#else
                     njRotateZ(NULL, work->ang.z);
                     njRotateX(NULL, work->ang.x);
                     njRotateY(NULL, -work->ang.y);
+#endif
                     position.x = position.z = 0.0F;
                     position.y = 1.0F;
                     ball->hit.ang_x = work->ang.x;
@@ -7924,7 +8489,13 @@ static int player_collide_unmasked(struct task_work *work,
                 motion->aim_x = ball->hit.ang_x;
                 motion->aim_z = ball->hit.ang_z;
                 record->ground_normal = ball->hit.normal;
+#ifdef NONMATCHING
+                /* faster: compare squared magnitude without FSQRT */
+                if (njScalor2(&ball->hit.speed) >
+                    UNMASKED_STEP * UNMASKED_STEP) {
+#else
                 if (njScalor(&ball->hit.speed) > UNMASKED_STEP) {
+#endif
                     njUnitVector(&ball->hit.speed);
                     length = njScalor(&ball->speed) - UNMASKED_STEP;
                     ball->speed.x = ball->hit.speed.x * length;
@@ -8032,8 +8603,7 @@ void turn_from_world(struct task_work *work, NJS_VECTOR *vector)
     local.y = *from++;
     local.z = *from;
 #ifdef NONMATCHING
-    /* for a finite vector, the kernel gives the bits of the matrix calls below,
-     * as engine/dc/turn.h says */
+    /* the kernel turns by SH4ZAM in place of the matrix calls below */
     zam_vec3_turn_zxy(-work->ang.x, work->ang.y, -work->ang.z, &local.x,
                       &vector->x);
 #else
@@ -8058,8 +8628,7 @@ void turn_to_world(struct task_work *work, NJS_VECTOR *vector)
     local.y = *from++;
     local.z = *from;
 #ifdef NONMATCHING
-    /* for a finite vector, the kernel gives the bits of the matrix calls below,
-     * as engine/dc/turn.h says */
+    /* the kernel turns by SH4ZAM in place of the matrix calls below */
     zam_vec3_turn_yxz(work->ang.x, -work->ang.y, work->ang.z, &local.x,
                       &vector->x);
 #else
@@ -8092,8 +8661,7 @@ static void ground_turn_from_world(NJS_VECTOR *normal, NJS_VECTOR *vector,
     ang_z = -(Angle)(atan2f(normal->x, normal->y) * ANGLE_PER_RADIAN);
     ang_x = (Angle)(asinf(normal->z) * ANGLE_PER_RADIAN);
 #ifdef NONMATCHING
-    /* for a finite vector, the kernel gives the bits of the matrix calls below,
-     * as engine/dc/turn.h says */
+    /* the kernel turns by SH4ZAM in place of the matrix calls below */
     zam_vec3_turn_zxy(-ang_x, ang_y, -ang_z, &local.x, &vector->x);
 #else
     matrix_push_unit();
@@ -8125,8 +8693,7 @@ static void ground_turn_to_world(NJS_VECTOR *normal, NJS_VECTOR *vector,
     ang_z = -(Angle)(atan2f(normal->x, normal->y) * ANGLE_PER_RADIAN);
     ang_x = (Angle)(asinf(normal->z) * ANGLE_PER_RADIAN);
 #ifdef NONMATCHING
-    /* for a finite vector, the kernel gives the bits of the matrix calls below,
-     * as engine/dc/turn.h says */
+    /* the kernel turns by SH4ZAM in place of the matrix calls below */
     zam_vec3_turn_yxz(ang_x, -ang_y, ang_z, &local.x, &vector->x);
 #else
     matrix_push_unit();
@@ -8278,10 +8845,21 @@ void player_anim_step(struct player_anim *anim)
                          .motion->nbFrame;
             next_frames =
                 motion_table[anim->actions[anim->next].motion].motion->nbFrame;
+#ifdef NONMATCHING
+            /* faster: SH4ZAM multiplies by FSRRA of the divisor's square, 1
+             * over its magnitude, in place of FDIV. frames is a count, never
+             * below 0 */
+            anim->start_frame =
+                shz_divf_fsrra((Float)next_frames *
+                                   ((Float)frames - anim->frame),
+                               (Float)frames) +
+                ((Float)next_frames * PACE_LEAD);
+#else
             anim->start_frame =
                 (((Float)next_frames * ((Float)frames - anim->frame)) /
                  (Float)frames) +
                 ((Float)next_frames * PACE_LEAD);
+#endif
             if (anim->start_frame >= (Float)next_frames) {
                 anim->start_frame -= (Float)next_frames;
             }
@@ -8578,7 +9156,10 @@ static void player_anim_blend_from(struct player_anim *anim)
  * the motion has no keys for the node, the node's own pose stands in. each list
  * of keys comes from syMalloc, and a list it can't allocate is left empty. the
  * blend takes keys of scale where either motion has them. its angle keys turn
- * the short way */
+ * the short way. a list that a motion holds must count a key, its keys'
+ * frames must never fall, and the motion's frames must pass its last key's,
+ * as every motion of the players' files does. a walk then divides by no span
+ * of 0 */
 static void player_anim_make_blend(struct player_anim *anim)
 {
     NJS_OBJECT *nodes[BLEND_NODES];
@@ -8588,12 +9169,33 @@ static void player_anim_make_blend(struct player_anim *anim)
     NJS_MOTION *prev;
     Uint16 next_lists;
     Uint16 prev_lists;
+    /* @bug memory: src and old read a node's record of three lists as one of
+     * two, so its counts of positions and angles come from its scale list's
+     * pointer and its count of positions. a walk of keys can then run past
+     * its list. Chaos 0's attacks, motions 144 to 149, have three lists.
+     * MOV.L @(8,R9),R7 at 0x8c046e30 and MOV.L @(12,R9),R7 at 0x8c04716a
+     * read old's counts, and MOV.L @(8,R10),R7 at 0x8c046fb8 and
+     * MOV.L @(12,R10),R7 at 0x8c04730e read src's */
     NJS_MDATA2 *src;
     NJS_MDATA2 *old;
     NJS_MDATA2 *dst;
     Uint32 i;
     Uint16 index = anim->next;
     Uint16 current = anim->current;
+#ifdef NONMATCHING
+    /* faster: integer ceil(frame) targets for O(log N) binary keyframe search
+     */
+    Uint32 frame_target =
+        anim->frame > 0.0F
+            ? ((Uint32)anim->frame +
+               (anim->frame > (Float)(Uint32)anim->frame ? 1U : 0U))
+            : 0U;
+    Uint32 start_target =
+        anim->start_frame > 0.0F
+            ? ((Uint32)anim->start_frame +
+               (anim->start_frame > (Float)(Uint32)anim->start_frame ? 1U : 0U))
+            : 0U;
+#endif
 
     object = (NJS_OBJECT *)model_table[anim->actions[index].model].object;
     tree_list_nodes(object, nodes);
@@ -8624,12 +9226,45 @@ static void player_anim_make_blend(struct player_anim *anim)
             key->keyframe = 0;
             if (old->p[0] != NULL) {
                 NJS_MKEY_F *keys = old->p[0];
+#ifdef NONMATCHING
+                /* this side repairs the tag at old: it reads the count where
+                 * a record of prev_lists lists keeps it */
+                Uint32 nb =
+                    prev_lists == 3 ? ((NJS_MDATA3 *)old)->nb[0] : old->nb[0];
+#else
                 Uint32 nb = old->nb[0];
+#endif
                 Uint32 start = 0;
                 Uint32 end = 0;
                 Uint32 span;
                 Float share;
 
+#ifdef NONMATCHING
+                /* faster: O(log N) integer binary search over sorted keyframes
+                 */
+                if (keys[0].keyframe >= frame_target) {
+                    start = 0;
+                    end = 0;
+                } else if (keys[nb - 1].keyframe < frame_target) {
+                    start = nb - 1;
+                    end = 0;
+                } else {
+                    Uint32 lo = 1;
+                    Uint32 hi = nb - 1;
+
+                    while (lo < hi) {
+                        Uint32 mid = (lo + hi) >> 1;
+
+                        if (keys[mid].keyframe < frame_target) {
+                            lo = mid + 1;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    end = lo;
+                    start = lo - 1;
+                }
+#else
                 while (anim->frame > (Float)keys[end].keyframe) {
                     if (end >= nb - 1) {
                         end = 0;
@@ -8639,6 +9274,7 @@ static void player_anim_make_blend(struct player_anim *anim)
                     start = end;
                     end++;
                 }
+#endif
                 key->key[0] = keys[start].key[0];
                 key->key[1] = keys[start].key[1];
                 key->key[2] = keys[start].key[2];
@@ -8647,8 +9283,16 @@ static void player_anim_make_blend(struct player_anim *anim)
                     if (end < start) {
                         span += prev->nbFrame;
                     }
+#ifdef NONMATCHING
+                    /* faster: SH4ZAM multiplies by FSRRA of the divisor's
+                     * square, 1 over its magnitude, in place of FDIV. span is a
+                     * count of frames, never below 0 */
+                    share = shz_divf_fsrra(
+                        anim->frame - (Float)keys[start].keyframe, (Float)span);
+#else
                     share = (anim->frame - (Float)keys[start].keyframe) /
                             (Float)span;
+#endif
                     key->key[0] +=
                         (keys[end].key[0] - keys[start].key[0]) * share;
                     key->key[1] +=
@@ -8670,12 +9314,45 @@ static void player_anim_make_blend(struct player_anim *anim)
                     key[1].key[1] = keys->key[1];
                     key[1].key[2] = keys->key[2];
                 } else {
+#ifdef NONMATCHING
+                    /* this side repairs the tag at src: it reads the count
+                     * where a record of next_lists lists keeps it */
+                    Uint32 nb = next_lists == 3 ? ((NJS_MDATA3 *)src)->nb[0]
+                                                : src->nb[0];
+#else
                     Uint32 nb = src->nb[0];
+#endif
                     Uint32 start = 0;
                     Uint32 end = 0;
                     Uint32 span;
                     Float share;
 
+#ifdef NONMATCHING
+                    /* faster: O(log N) integer binary search over sorted
+                     * keyframes */
+                    if (keys[0].keyframe >= start_target) {
+                        start = 0;
+                        end = 0;
+                    } else if (keys[nb - 1].keyframe < start_target) {
+                        start = nb - 1;
+                        end = 0;
+                    } else {
+                        Uint32 lo = 1;
+                        Uint32 hi = nb - 1;
+
+                        while (lo < hi) {
+                            Uint32 mid = (lo + hi) >> 1;
+
+                            if (keys[mid].keyframe < start_target) {
+                                lo = mid + 1;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        end = lo;
+                        start = lo - 1;
+                    }
+#else
                     while (anim->start_frame > (Float)keys[end].keyframe) {
                         if (end >= nb - 1) {
                             end = 0;
@@ -8685,6 +9362,7 @@ static void player_anim_make_blend(struct player_anim *anim)
                         start = end;
                         end++;
                     }
+#endif
                     key[1].key[0] = keys[start].key[0];
                     key[1].key[1] = keys[start].key[1];
                     key[1].key[2] = keys[start].key[2];
@@ -8693,9 +9371,18 @@ static void player_anim_make_blend(struct player_anim *anim)
                         if (end < start) {
                             span += next->nbFrame;
                         }
+#ifdef NONMATCHING
+                        /* faster: SH4ZAM multiplies by FSRRA of the divisor's
+                         * square, 1 over its magnitude, in place of FDIV. span
+                         * is a count of frames, never below 0 */
+                        share = shz_divf_fsrra(anim->start_frame -
+                                                   (Float)keys[start].keyframe,
+                                               (Float)span);
+#else
                         share =
                             (anim->start_frame - (Float)keys[start].keyframe) /
                             (Float)span;
+#endif
                         key[1].key[0] +=
                             (keys[end].key[0] - keys[start].key[0]) * share;
                         key[1].key[1] +=
@@ -8720,12 +9407,45 @@ static void player_anim_make_blend(struct player_anim *anim)
             akey->keyframe = 0;
             if (old->p[1] != NULL) {
                 NJS_MKEY_A *keys = old->p[1];
+#ifdef NONMATCHING
+                /* this side repairs the tag at old: it reads the count where
+                 * a record of prev_lists lists keeps it */
+                Uint32 nb =
+                    prev_lists == 3 ? ((NJS_MDATA3 *)old)->nb[1] : old->nb[1];
+#else
                 Uint32 nb = old->nb[1];
+#endif
                 Uint32 start = 0;
                 Uint32 end = 0;
                 Uint32 span;
                 Float share;
 
+#ifdef NONMATCHING
+                /* faster: O(log N) integer binary search over sorted keyframes
+                 */
+                if (keys[0].keyframe >= frame_target) {
+                    start = 0;
+                    end = 0;
+                } else if (keys[nb - 1].keyframe < frame_target) {
+                    start = nb - 1;
+                    end = 0;
+                } else {
+                    Uint32 lo = 1;
+                    Uint32 hi = nb - 1;
+
+                    while (lo < hi) {
+                        Uint32 mid = (lo + hi) >> 1;
+
+                        if (keys[mid].keyframe < frame_target) {
+                            lo = mid + 1;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    end = lo;
+                    start = lo - 1;
+                }
+#else
                 while (anim->frame > (Float)keys[end].keyframe) {
                     if (end >= nb - 1) {
                         end = 0;
@@ -8735,6 +9455,7 @@ static void player_anim_make_blend(struct player_anim *anim)
                     start = end;
                     end++;
                 }
+#endif
                 akey->key[0] = keys[start].key[0];
                 akey->key[1] = keys[start].key[1];
                 akey->key[2] = keys[start].key[2];
@@ -8743,8 +9464,16 @@ static void player_anim_make_blend(struct player_anim *anim)
                     if (end < start) {
                         span += prev->nbFrame;
                     }
+#ifdef NONMATCHING
+                    /* faster: SH4ZAM multiplies by FSRRA of the divisor's
+                     * square, 1 over its magnitude, in place of FDIV. span is a
+                     * count of frames, never below 0 */
+                    share = shz_divf_fsrra(
+                        anim->frame - (Float)keys[start].keyframe, (Float)span);
+#else
                     share = (anim->frame - (Float)keys[start].keyframe) /
                             (Float)span;
+#endif
                     akey->key[0] +=
                         (Angle)((Float)angle_difference(keys[start].key[0],
                                                         keys[end].key[0]) *
@@ -8772,12 +9501,45 @@ static void player_anim_make_blend(struct player_anim *anim)
                     akey[1].key[1] = keys->key[1];
                     akey[1].key[2] = keys->key[2];
                 } else {
+#ifdef NONMATCHING
+                    /* this side repairs the tag at src: it reads the count
+                     * where a record of next_lists lists keeps it */
+                    Uint32 nb = next_lists == 3 ? ((NJS_MDATA3 *)src)->nb[1]
+                                                : src->nb[1];
+#else
                     Uint32 nb = src->nb[1];
+#endif
                     Uint32 start = 0;
                     Uint32 end = 0;
                     Uint32 span;
                     Float share;
 
+#ifdef NONMATCHING
+                    /* faster: O(log N) integer binary search over sorted
+                     * keyframes */
+                    if (keys[0].keyframe >= start_target) {
+                        start = 0;
+                        end = 0;
+                    } else if (keys[nb - 1].keyframe < start_target) {
+                        start = nb - 1;
+                        end = 0;
+                    } else {
+                        Uint32 lo = 1;
+                        Uint32 hi = nb - 1;
+
+                        while (lo < hi) {
+                            Uint32 mid = (lo + hi) >> 1;
+
+                            if (keys[mid].keyframe < start_target) {
+                                lo = mid + 1;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        end = lo;
+                        start = lo - 1;
+                    }
+#else
                     while (anim->start_frame > (Float)keys[end].keyframe) {
                         if (end >= nb - 1) {
                             end = 0;
@@ -8787,6 +9549,7 @@ static void player_anim_make_blend(struct player_anim *anim)
                         start = end;
                         end++;
                     }
+#endif
                     akey[1].key[0] = keys[start].key[0];
                     akey[1].key[1] = keys[start].key[1];
                     akey[1].key[2] = keys[start].key[2];
@@ -8795,9 +9558,18 @@ static void player_anim_make_blend(struct player_anim *anim)
                         if (end < start) {
                             span += next->nbFrame;
                         }
+#ifdef NONMATCHING
+                        /* faster: SH4ZAM multiplies by FSRRA of the divisor's
+                         * square, 1 over its magnitude, in place of FDIV. span
+                         * is a count of frames, never below 0 */
+                        share = shz_divf_fsrra(anim->start_frame -
+                                                   (Float)keys[start].keyframe,
+                                               (Float)span);
+#else
                         share =
                             (anim->start_frame - (Float)keys[start].keyframe) /
                             (Float)span;
+#endif
                         akey[1].key[0] +=
                             (Angle)((Float)angle_difference(keys[start].key[0],
                                                             keys[end].key[0]) *
@@ -8857,6 +9629,32 @@ static void player_anim_make_blend(struct player_anim *anim)
                     Uint32 span;
                     Float share;
 
+#ifdef NONMATCHING
+                    /* faster: O(log N) integer binary search over sorted
+                     * keyframes */
+                    if (keys[0].keyframe >= frame_target) {
+                        start = 0;
+                        end = 0;
+                    } else if (keys[nb - 1].keyframe < frame_target) {
+                        start = nb - 1;
+                        end = 0;
+                    } else {
+                        Uint32 lo = 1;
+                        Uint32 hi = nb - 1;
+
+                        while (lo < hi) {
+                            Uint32 mid = (lo + hi) >> 1;
+
+                            if (keys[mid].keyframe < frame_target) {
+                                lo = mid + 1;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        end = lo;
+                        start = lo - 1;
+                    }
+#else
                     while (anim->frame > (Float)keys[end].keyframe) {
                         if (end >= nb - 1) {
                             end = 0;
@@ -8866,6 +9664,7 @@ static void player_anim_make_blend(struct player_anim *anim)
                         start = end;
                         end++;
                     }
+#endif
                     skey->key[0] = keys[start].key[0];
                     skey->key[1] = keys[start].key[1];
                     skey->key[2] = keys[start].key[2];
@@ -8874,8 +9673,17 @@ static void player_anim_make_blend(struct player_anim *anim)
                         if (end < start) {
                             span += prev->nbFrame;
                         }
+#ifdef NONMATCHING
+                        /* faster: SH4ZAM multiplies by FSRRA of the divisor's
+                         * square, 1 over its magnitude, in place of FDIV. span
+                         * is a count of frames, never below 0 */
+                        share = shz_divf_fsrra(anim->frame -
+                                                   (Float)keys[start].keyframe,
+                                               (Float)span);
+#else
                         share = (anim->frame - (Float)keys[start].keyframe) /
                                 (Float)span;
+#endif
                         skey->key[0] +=
                             (keys[end].key[0] - keys[start].key[0]) * share;
                         skey->key[1] +=
@@ -8903,6 +9711,32 @@ static void player_anim_make_blend(struct player_anim *anim)
                         Uint32 span;
                         Float share;
 
+#ifdef NONMATCHING
+                        /* faster: O(log N) integer binary search over sorted
+                         * keyframes */
+                        if (keys[0].keyframe >= start_target) {
+                            start = 0;
+                            end = 0;
+                        } else if (keys[nb - 1].keyframe < start_target) {
+                            start = nb - 1;
+                            end = 0;
+                        } else {
+                            Uint32 lo = 1;
+                            Uint32 hi = nb - 1;
+
+                            while (lo < hi) {
+                                Uint32 mid = (lo + hi) >> 1;
+
+                                if (keys[mid].keyframe < start_target) {
+                                    lo = mid + 1;
+                                } else {
+                                    hi = mid;
+                                }
+                            }
+                            end = lo;
+                            start = lo - 1;
+                        }
+#else
                         while (anim->start_frame > (Float)keys[end].keyframe) {
                             if (end >= nb - 1) {
                                 end = 0;
@@ -8912,6 +9746,7 @@ static void player_anim_make_blend(struct player_anim *anim)
                             start = end;
                             end++;
                         }
+#endif
                         skey[1].key[0] = keys[start].key[0];
                         skey[1].key[1] = keys[start].key[1];
                         skey[1].key[2] = keys[start].key[2];
@@ -8920,9 +9755,19 @@ static void player_anim_make_blend(struct player_anim *anim)
                             if (end < start) {
                                 span += next->nbFrame;
                             }
+#ifdef NONMATCHING
+                            /* faster: SH4ZAM multiplies by FSRRA of the
+                             * divisor's square, 1 over its magnitude, in place
+                             * of FDIV. span is a count of frames, never below
+                             * 0 */
+                            share = shz_divf_fsrra(
+                                anim->start_frame - (Float)keys[start].keyframe,
+                                (Float)span);
+#else
                             share = (anim->start_frame -
                                      (Float)keys[start].keyframe) /
                                     (Float)span;
+#endif
                             skey[1].key[0] +=
                                 (keys[end].key[0] - keys[start].key[0]) * share;
                             skey[1].key[1] +=
@@ -10255,6 +11100,45 @@ void player_face_along(int slot, Float x, Float y, Float z)
     Float length = njSqrt((x * x) + (y * y) + (z * z));
     Angle ang_y = (Angle)(atan2f(z, x) * ANGLE_PER_RADIAN);
     Float sine = njSin(ang_y);
+    /* @bug arithmetic: divides by 0 for a direction along an axis: by the
+     * length times the heading's sine where that sine is 0, as it is where z
+     * is 0 (0x8c049452), and by across where x and y are both 0 (0x8c04946c,
+     * 0x8c049486). acosf and asinf give a NaN for each such quotient, and
+     * FTRC turns it to H'80000000, a turn of 0 (0x8c04945c, 0x8c049474,
+     * 0x8c049492) */
+    /* @bug arithmetic: takes the arccosine of a quotient past 1 in magnitude
+     * for most level directions with x above 0, as (1, 0, 1/8192) is: the
+     * Angle conversion cuts the heading toward 0, so the length times its
+     * sine falls short of z's magnitude. acosf gives a NaN for it (0x8c049450),
+     * and FTRC a turn of 0 (0x8c04945c), where z above 0 asks a half turn */
+#ifdef NONMATCHING
+    /* this side gives each angle whose quotient would divide by 0 or pass 1
+     * in magnitude the tags' turn of 0, without dividing: ang_x where z
+     * passes reach or reach is 0, and each of ang_z's arcsines where its
+     * numerator passes across or across is 0. SH4ZAM's acosf and asinf take
+     * a quotient past 1 to the nearer end, which for ang_x's below -1 is a
+     * half turn. reach and across bound a quotient before the division as
+     * the console's exact FDIV would, and the nearer end serves a quotient
+     * that a reciprocal rounds an ulp past 1 */
+    Float reach = _builtin_fabsf(length * sine);
+    Float across = njSqrt((x * x) + (y * y));
+    Float side;
+    Angle ang_x = 0;
+    Angle ang_z = 0;
+
+    if (reach != 0.0F && _builtin_fabsf(z) <= reach) {
+        ang_x = (Angle)(acosf(-z / reach) * ANGLE_PER_RADIAN);
+    }
+    side = reach * njSin(ang_x);
+    if (across != 0.0F) {
+        if (_builtin_fabsf(y) <= across) {
+            ang_z = (Angle)(asinf(y / across) * ANGLE_PER_RADIAN);
+        }
+        if (_builtin_fabsf(side) <= across) {
+            ang_z -= (Angle)(asinf(side / across) * ANGLE_PER_RADIAN);
+        }
+    }
+#else
     Angle ang_x =
         (Angle)(acosf(-z / _builtin_fabsf(length * sine)) * ANGLE_PER_RADIAN);
     Float across = njSqrt((x * x) + (y * y));
@@ -10265,6 +11149,7 @@ void player_face_along(int slot, Float x, Float y, Float z)
         (Angle)(asinf(y / across) * ANGLE_PER_RADIAN) -
         (Angle)(asinf(_builtin_fabsf(length * sine) * njSin(ang_x) / across) *
                 ANGLE_PER_RADIAN);
+#endif
 
     work->ang.x = ang_x;
     work->ang.y = ang_y;
@@ -10341,7 +11226,12 @@ void player_push_out_of(struct task_work *work)
         gap -= shape->radius;
         gap -= work->collision->shapes->radius;
         if (gap < 0.0F) {
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            if (njScalor2(&away) == 0.0F) {
+#else
             if (njScalor(&away) == 0.0F) {
+#endif
                 away.x = 1.0F;
                 away.y = away.z = 0.0F;
             } else {
@@ -10707,7 +11597,12 @@ static void player_follow_path(struct task_work *work,
         to.z = (to.z * 1.0F) + (along.z * FOLLOW_ALONG);
         njDistanceP2PL(&to, &plane, &side);
         njDistanceP2PL(&ahead, &plane, &along);
+#ifdef NONMATCHING
+        /* faster: compare squared magnitudes without FSQRT */
+        if (njScalor2(&along) == 0.0F || njScalor2(&side) == 0.0F) {
+#else
         if (njScalor(&along) == 0.0F || njScalor(&side) == 0.0F) {
+#endif
             work->flags &= ~PLAYER_WORK_ON_PATH;
             return;
         }
@@ -10721,13 +11616,23 @@ static void player_follow_path(struct task_work *work,
         motion->aim_y = aim;
         step = angle_distance(aim, work->ang.y);
         njOuterProduct(&ahead, &sample.ahead, &axis);
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&axis) <= FOLLOW_CROSS_NONE * FOLLOW_CROSS_NONE) {
+#else
         if (njScalor(&axis) <= FOLLOW_CROSS_NONE) {
+#endif
             axis = record->ball->up;
         } else {
             njUnitVector(&axis);
         }
         njOuterProduct(&side, &sample.ahead, &aim_axis);
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&aim_axis) <= FOLLOW_CROSS_NONE * FOLLOW_CROSS_NONE) {
+#else
         if (njScalor(&aim_axis) <= FOLLOW_CROSS_NONE) {
+#endif
             aim_axis = record->ball->up;
         } else {
             njUnitVector(&aim_axis);
@@ -11045,10 +11950,17 @@ void player_move_toward_path(struct task_work *work,
         work->ang.z = -(Angle)(atan2f(-ahead.x, -ahead.y) * ANGLE_PER_RADIAN);
         ahead = sample.pos;
         njSubVector(&ahead, &work->pos);
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        reach = _builtin_fabsf(record->spd.x) * PATH_CHASE_FACTOR;
+        if (njScalor2(&ahead) > reach * reach) {
+            njUnitVector(&ahead);
+#else
         if (njScalor(&ahead) >
             _builtin_fabsf(record->spd.x) * PATH_CHASE_FACTOR) {
             reach = _builtin_fabsf(record->spd.x) * PATH_CHASE_FACTOR;
             njUnitVector(&ahead);
+#endif
             ahead.x *= reach;
             ahead.y *= reach;
             ahead.z *= reach;
@@ -12042,9 +12954,20 @@ Bool player_steer_to_target(struct task_work *work,
         distance = njSqrt((pos.x * pos.x) + (pos.z * pos.z));
         if (distance > best->across) {
             distance = best->across - (best->radius * LONG_AIM) - distance;
+#ifdef NONMATCHING
+            /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+            {
+                shz_sincos_t sincos = shz_sincosu16((Uint16)ang);
+
+                spd.x = distance * sincos.cos;
+                spd.y = 0.0F;
+                spd.z = distance * sincos.sin;
+            }
+#else
             spd.x = distance * njCos(ang);
             spd.y = 0.0F;
             spd.z = distance * njSin(ang);
+#endif
         } else if (distance > best->across - (best->radius * LONG_AIM)) {
             /* a landing less than LONG_AIM radii short of the center keeps its
              * place. steering aims a fast fall at the target's near edge. the
@@ -12053,17 +12976,39 @@ Bool player_steer_to_target(struct task_work *work,
             if ((spd.x * spd.x) + (spd.z * spd.z) >
                 record->consts.running_speed) {
                 distance = best->across - best->radius - distance;
+#ifdef NONMATCHING
+                /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+                {
+                    shz_sincos_t sincos = shz_sincosu16((Uint16)ang);
+
+                    spd.x = distance * sincos.cos;
+                    spd.y = 0.0F;
+                    spd.z = distance * sincos.sin;
+                }
+#else
                 spd.x = distance * njCos(ang);
                 spd.y = 0.0F;
                 spd.z = distance * njSin(ang);
+#endif
             } else {
                 spd.x = spd.y = spd.z = 0.0F;
             }
         } else {
             distance = best->across - (best->radius * SHORT_AIM) - distance;
+#ifdef NONMATCHING
+            /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+            {
+                shz_sincos_t sincos = shz_sincosu16((Uint16)ang);
+
+                spd.x = distance * sincos.cos;
+                spd.y = 0.0F;
+                spd.z = distance * sincos.sin;
+            }
+#else
             spd.x = distance * njCos(ang);
             spd.y = 0.0F;
             spd.z = distance * njSin(ang);
+#endif
         }
         /* @hack spelling: the steps in distance, where each division could
          * take the sum */

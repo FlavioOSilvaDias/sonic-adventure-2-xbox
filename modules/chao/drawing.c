@@ -181,9 +181,20 @@ static int draw_picture(struct task *chao)
             work = chao->work;
             center = &work->pos;
             yaw = work->ang.y;
+#ifdef NONMATCHING
+            /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+            {
+                shz_sincos_t sincos = shz_sincosu16((Uint16)yaw);
+
+                position.x = center->x + (sincos.sin * PICTURE_AHEAD);
+                position.y = center->y;
+                position.z = center->z + (sincos.cos * PICTURE_AHEAD);
+            }
+#else
             position.x = center->x + (njSin(yaw) * PICTURE_AHEAD);
             position.y = center->y;
             position.z = center->z + (njCos(yaw) * PICTURE_AHEAD);
+#endif
             garden_create_timed_field(chao, CRAYON_FIELD, &position,
                                       CRAYON_RADIUS, DRAWING_FRAMES);
             create_drawing(chao_behavior_value(chao), &position, yaw);
@@ -308,10 +319,13 @@ Bool chao_try_drawing(struct task *chao)
         kind = lessons[(int)(rand() * (count - 0.00001F) * RAND_SCALE)];
         /* @hack redundant: a place 8 ahead of the Chao, which
          * nothing reads */
+#ifdef NONMATCHING
+#else
         yaw = work->ang.y;
         position.x = work->pos.x + (njSin(yaw) * 8.0F);
         position.y = work->pos.y;
         position.z = work->pos.z + (njCos(yaw) * 8.0F);
+#endif
         chao_set_behavior(chao, draw_picture);
         switch (kind) {
         case 0:
@@ -346,10 +360,13 @@ Bool chao_try_drawing(struct task *chao)
         NJS_POINT3 position;
         /* @hack redundant: a place 8 ahead of the Chao, which
          * nothing reads */
+#ifdef NONMATCHING
+#else
         Angle yaw = work->ang.y;
         position.x = work->pos.x + (njSin(yaw) * 8.0F);
         position.y = work->pos.y;
         position.z = work->pos.z + (njCos(yaw) * 8.0F);
+#endif
         chao_set_behavior(chao, draw_picture);
         chao_set_behavior_value(chao, choose_portrait(chao));
         return TRUE;

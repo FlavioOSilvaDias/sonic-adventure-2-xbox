@@ -2,33 +2,45 @@
 #include <ninja.h>
 
 #ifdef NONMATCHING
-/* turn m in memory, out of line, so that the path for XMTRX needs no stack
- * frame */
-static void __attribute__((noinline)) turn_rows(NJS_MATRIX *m, Angle angx,
-                                                Angle angy, Angle angz)
+/* this side turns by SH4ZAM, which doesn't keep the console's bits. SH4ZAM
+ * turns a matrix in memory inside XMTRX, which holds Ninja's current matrix,
+ * and leaves it there. the shipped body turns m and leaves the current matrix
+ * alone, so this side keeps XMTRX and loads it back */
+/* the turn of m in memory, out of line, so that the path for XMTRX needs no
+ * stack frame */
+static void __attribute__((noinline, cold))
+turn_memory(NJS_MATRIX *m, Angle angx, Angle angy, Angle angz)
 {
-    if (angz != 0) {
-        njRotateZ(m, angz);
-    }
-    if (angy != 0) {
-        njRotateY(m, angy);
-    }
-    if (angx != 0) {
-        njRotateX(m, angx);
-    }
+    shz_mat4x4_t keep;
+
+    shz_xmtrx_store_4x4(&keep);
+    shz_mat4x4_rotate_zyx_u16((shz_mat4x4_t *)m, (uint16_t)angz, (uint16_t)angy,
+                              (uint16_t)angx);
+    shz_xmtrx_load_4x4(&keep);
 }
 
-/* this side keeps the console's bits. it makes njRotateZ's, njRotateY's and
- * njRotateX's turns, in that order. like the body, it skips a turn by 0 */
 void njRotateXYZ(NJS_MATRIX *m, Angle angx, Angle angy, Angle angz)
 {
-    if (m != NULL) {
-        turn_rows(m, angx, angy, angz);
+    uint16_t x = (uint16_t)angx;
+    uint16_t y = (uint16_t)angy;
+    uint16_t z = (uint16_t)angz;
+
+    if ((x | y | z) == 0) {
         return;
     }
-    zam_turn_nonzero(ZAM_Z, angz);
-    zam_turn_nonzero(ZAM_Y, angy);
-    zam_turn_nonzero(ZAM_X, angx);
+    if (m == NULL) {
+        if ((y | z) == 0) {
+            shz_xmtrx_rotate_x_u16(x);
+        } else if ((x | z) == 0) {
+            shz_xmtrx_rotate_y_u16(y);
+        } else if ((x | y) == 0) {
+            shz_xmtrx_rotate_z_u16(z);
+        } else {
+            shz_xmtrx_rotate_zyx_u16(z, y, x);
+        }
+    } else {
+        turn_memory(m, angx, angy, angz);
+    }
 }
 #else
 /* clang-format off */

@@ -11,6 +11,9 @@
 #include <kamui_internal.h>
 #include <machine.h>
 #include <sg_xpt.h>
+#ifdef PORT_PICTURES
+#include "engine/dc/pictures.h"
+#endif
 
 /* the store queue address control registers. a store to SQ_ADDRESS(address)
  * goes to a store queue. a prefetch of that address then writes the queue's
@@ -130,7 +133,9 @@ KMSTATUS kmRenderDirect(void);
  * ARGB1555, RGB565 or ARGB4444 texture of KM_BITDEPTH_16 that isn't twiddled.
  * a twiddled surface, or one of another BitDepth, returns
  * KMSTATUS_INVALID_TEXTURE_TYPE. a wait that times out returns one of the
- * timeout results above */
+ * timeout results above. the exception is kmiStartRenderTextureEntry's wait
+ * for the tile accelerator under KM_LATENCYMODEL_3V: its timeout returns
+ * KMSTATUS_SUCCESS, with no render started and render_busy still set */
 KMSTATUS kmRenderTexture(PKMSURFACEDESC surface);
 /* render into surface, as kmRenderTexture does, what the tile accelerator
  * already holds. a wait that times out returns the address of the timeout
@@ -339,6 +344,9 @@ KMSTATUS kmFlipFrameBuffer(void)
     KMBOOLEAN timeout;
     KMUINT32 bank;
     if (!direct_render) {
+#ifdef PORT_PICTURES
+        picture_flip(kmiDeviceExtension.write_slot);
+#endif
         if (kmiDeviceExtension.latency_model == KM_LATENCYMODEL_3V) {
             kmiDeviceExtension.slot_state[kmiDeviceExtension.write_slot] =
                 KMI_FRAME_QUEUED;
@@ -536,6 +544,9 @@ KMSTATUS kmRender(void)
         kmiSetOpaqueDummy();
     }
     slot = kmiDeviceExtension.write_slot;
+#ifdef PORT_PICTURES
+    picture_request(slot);
+#endif
     start[KM_OPAQUE_POLYGON] =
         (KMDWORD **)&kmiDeviceExtension.list_start.list.opaque.slot[slot];
     opaque = &start[KM_OPAQUE_POLYGON];
@@ -591,6 +602,10 @@ KMSTATUS kmRender(void)
                             EMPTY_LIST(replacement);
                         }
                     }
+
+#ifdef PORT_PICTURES
+                    picture_overflow(slot);
+#endif
                     kmiFatalErrorEntry(KMI_FATAL_LIST_OVERFLOW);
                     break;
                 }
@@ -615,6 +630,10 @@ KMSTATUS kmRender(void)
                                 *size[replacement] = 0;
                             }
                         }
+
+#ifdef PORT_PICTURES
+                        picture_overflow(slot);
+#endif
                         kmiFatalErrorEntry(KMI_FATAL_LIST_OVERFLOW);
                         break;
                     }
@@ -662,6 +681,10 @@ KMSTATUS kmRender(void)
                             *size[replacement] = 0;
                         }
                     }
+
+#ifdef PORT_PICTURES
+                    picture_overflow(slot);
+#endif
                     kmiFatalErrorEntry(KMI_FATAL_LIST_OVERFLOW);
                     break;
                 }
@@ -851,7 +874,8 @@ KMSTATUS kmRenderTexture(PKMSURFACEDESC surface)
     direct_render = 0;
 #ifdef NONMATCHING
 #ifdef DREAMCAST
-    __asm__ volatile("mov r15,%0" : "=r"(stack));
+    /* GCC's builtin reads R15, the stack pointer, with no asm */
+    stack = __builtin_stack_address();
 #else
     stack = __builtin_frame_address(0);
 #endif

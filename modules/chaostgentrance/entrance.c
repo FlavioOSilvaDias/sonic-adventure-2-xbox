@@ -124,7 +124,14 @@ static void entrance_stop(struct task *task)
 void chaostgentrance_step(struct task *task)
 {
     music_stop();
+#ifdef NONMATCHING
+    /* The entrance cannot build collision without a land manager. */
+    if (!world_land_start(&entrance_land)) {
+        return;
+    }
+#else
     world_land_start(&entrance_land);
+#endif
     texture_load_pvm("AL_ENT_COMMON_TEX", &entrance_common_texlist);
     texture_load_pvm("AL_ENTRANCE_OBJ", &entrance_object_texlist);
     texture_load_pvm("AL_ENT_RIVAL_TEX", &entrance_rival_texlist);
@@ -160,8 +167,14 @@ void chaostgentrance_step(struct task *task)
     light_select_after_draw(LIGHT_LAND);
     light_apply_player(0);
     lights_load("stg50_light.bin");
+#ifdef NONMATCHING
+    /* This overlay owns the demo workspace up to MESSAGE_AREA. */
+    world_build_chao_land(&entrance_land,
+                          (Uint32)CHAO_LAND_BUFFER(entrance_land_buffer));
+#else
     world_build_land(&entrance_land,
                      (Uint32)CHAO_LAND_BUFFER(entrance_land_buffer));
+#endif
     music_fade_in(0);
     music_play_name("chao_r_e.ADX");
     njSetBackColor(0xff3333ff, 0x003333ff, 0x00bbbbff);

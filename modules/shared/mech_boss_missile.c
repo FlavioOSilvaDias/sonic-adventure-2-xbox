@@ -21,6 +21,12 @@
 #include "system/task.h"
 #include "system/util.h"
 #include "vmu/vibration.h"
+#ifdef NONMATCHING
+/* zam_vec3_turn_y, by which this side turns a vector. its positions and
+ * offsets lie far below 10^38, so it comes near the shipped floats, as turn.h
+ * says */
+#include "engine/dc/turn.h"
+#endif
 
 /* the missile's own record, in task->motion */
 struct missile {
@@ -241,10 +247,15 @@ static void missile_fly(struct task *task)
             NJS_VECTOR unit;
             Float speed;
 
+#ifdef NONMATCHING
+            /* the kernel turns by SH4ZAM in place of the matrix calls below */
+            zam_vec3_turn_y(work->ang.y + QUARTER_TURN, &back.x, &dir.x);
+#else
             njPushMatrix(&_nj_unit_matrix_);
             njRotateY(NULL, work->ang.y + QUARTER_TURN);
             njCalcVector(NULL, &back, &dir);
             njPopMatrix(1);
+#endif
             speed = missile->speed * STRAIGHT_PART;
             missile->spd.x = dir.x * speed;
             missile->spd.z = dir.z * speed;
@@ -410,9 +421,17 @@ static void missile_draw(struct task *task)
     njPushMatrixEx();
     njTranslateV(NULL, &work->pos);
     njTranslate(NULL, 0.0F, MISSILE_Y, 0.0F);
+#ifdef NONMATCHING
+    /* faster: SH4ZAM's fused turn about y, z and x, in the order of the calls
+     * below, from one batch of FSCAs and three FTRVs
+     * (test_zam.TurnedUnitMatrices) */
+    shz_xmtrx_rotate_yzx_u16((Uint16)work->ang.y, (Uint16)work->ang.z,
+                             (Uint16)work->ang.x);
+#else
     njRotateY(NULL, work->ang.y);
     njRotateZ(NULL, work->ang.z);
     njRotateX(NULL, work->ang.x);
+#endif
     njRotateY(NULL, QUARTER_TURN);
     njCnkSimpleDrawObject(&mech_boss_missile_object);
     if (work->mode == MECH_BOSS_MISSILE_FLYING) {

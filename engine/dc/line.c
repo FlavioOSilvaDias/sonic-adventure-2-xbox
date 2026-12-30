@@ -3,14 +3,21 @@
  * njCalcLine3DClip calls njCalcLine3DNearClip by BSR. a BSR reaches 4 KB
  * either way, and GCC's link may place njCalcLine3DNearClip further off.
  * make dc replaces that file's object whole, so its other two kernels are C
- * here too. each float these kernels compute has the shipped bits. it comes
- * from the same operations on the same operands, in the same order */
+ * here too. each float these kernels compute comes from the shipped
+ * operations on the same operands, which GCC may fuse by FMAC
+ * (PORTS.md#floats). send_line takes the line's direction from SH4ZAM's
+ * shz_vec2_normalize_safe, by the shipped FSRRA and products. it gives a
+ * line whose ends project to one point no width, where the shipped kernel's
+ * FSRRA of 0 gives the sprite NaN corners */
 #include <kamui.h>
 #include <machine.h>
 #include <ninja.h>
 #include <nj_km.h>
 #include <nj_line.h>
 #include <sg_xpt.h>
+
+#include <sh4zam/shz_scalar.h>
+#include <sh4zam/shz_vector.h>
 
 #include "draw_transform.h"
 
@@ -47,13 +54,24 @@ Int njCalcPoint3DLine(const NJS_POINT3 *points, struct line_point *out,
     for (i = 0; i < count; ++i) {
         struct vector4 view =
             xmtrx_transform(points[i].x, points[i].y, points[i].z, 1.0F);
-        Float inverse_depth = view.w / view.z;
+        Float inverse_depth;
 
         /* w is 1 where XMTRX is affine. a point whose z isn't above w is
-         * then at or behind the near plane */
-        if (!(view.z > view.w)) {
+         * then at or behind the near plane. guard z == 0 before taking the
+         * reciprocal, and use shz_invf_fsrra only when z > 0 so negative z
+         * under non-affine matrices keeps its sign */
+        if (view.z <= view.w) {
             ++at_or_behind;
         }
+        if (view.z == 0.0F) {
+            out[i].screen_x = line_projection.center_x;
+            out[i].screen_y = line_projection.center_y;
+            out[i].depth = 0.0F;
+            out[i].inverse_depth = 0.0F;
+            continue;
+        }
+        inverse_depth = view.z > 0.0F ? view.w * shz_invf_fsrra(view.z)
+                                      : view.w * shz_invf(view.z);
         out[i].screen_x = ((view.x * line_projection.scale_x) * inverse_depth) +
                           line_projection.center_x;
         out[i].screen_y = ((view.y * line_projection.scale_y) * inverse_depth) +
@@ -65,17 +83,19 @@ Int njCalcPoint3DLine(const NJS_POINT3 *points, struct line_point *out,
 }
 
 /* write the line from start to end as a sprite at line_cursor, a store queue
- * address. the sprite reaches line_half_width to each side of the line.
- * line_cursor moves past the sprite. each prefetch writes out one store queue,
- * half the sprite */
+ * address. the sprite reaches line_half_width to each side of the line, and
+ * where both ends project to one point it has no width. line_cursor moves
+ * past the sprite. each prefetch writes out one store queue, half the
+ * sprite */
 static void send_line(const struct line_point *start,
                       const struct line_point *end)
 {
     Float delta_x = end->screen_x - start->screen_x;
     Float delta_y = end->screen_y - start->screen_y;
-    Float inverse_length = fsrra((delta_y * delta_y) + (delta_x * delta_x));
-    Float offset_x = (delta_x * inverse_length) * line_half_width;
-    Float offset_y = (delta_y * inverse_length) * line_half_width;
+    shz_vec2_t direction =
+        shz_vec2_normalize_safe(shz_vec2_init(delta_x, delta_y));
+    Float offset_x = direction.x * line_half_width;
+    Float offset_y = direction.y * line_half_width;
     KMVERTEX16 *sprite = (KMVERTEX16 *)line_cursor;
 
     sprite->ParamControlWord = KM_VERTEXPARAM_ENDOFSTRIP;

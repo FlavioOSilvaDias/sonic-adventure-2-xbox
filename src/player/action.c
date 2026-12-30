@@ -15,6 +15,11 @@
 #include "effect/powder.h"
 #include "effect/stars.h"
 #include "enemy/enemy.h"
+#ifdef NONMATCHING
+/* present_first, by which this side's flute keeps no node in a split
+ * frame's first picture */
+#include "engine/dc/port.h"
+#endif
 #include "object/fall.h"
 #include "player/action.h"
 #include "player/knuckles.h"
@@ -31,6 +36,11 @@
 #include "system/task.h"
 #include "system/util.h"
 #include "vmu/vibration.h"
+#ifdef NONMATCHING
+/* this side turns a vector by zam_vec3_turn_yxz. for a vector shorter than
+ * 10^38 it comes near the shipped floats, as turn.h says */
+#include "engine/dc/turn.h"
+#endif
 
 /* a ledge whose surface has any of these flags holds no player */
 #define LEDGE_REFUSES                                                          \
@@ -414,7 +424,12 @@ void player_ground_step(struct task *task, struct task_work *work,
         line.vz = near.z;
         njDistanceP2L(&work->pos, &line, &near);
         njSubVector(&near, &work->pos);
+#ifdef NONMATCHING
+        /* faster: compare squared magnitude without FSQRT */
+        if (njScalor2(&near) < LINE_REACH * LINE_REACH) {
+#else
         if (njScalor(&near) < LINE_REACH) {
+#endif
             if (game_state.cleared != 1 && (work->flags & WORK_ON_TOP) &&
                 falling == TRUE) {
                 switch (collision_get_up_axis()) {
@@ -1093,7 +1108,12 @@ void player_hang_ledge(struct task_work *work, struct player_motion *motion,
     Float reach;
     int sound;
 
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&record->wall_normal) == 0.0F) {
+#else
     if (njScalor(&record->wall_normal) == 0.0F) {
+#endif
         return;
     }
     motion->aim_y = work->ang.y =
@@ -1555,7 +1575,12 @@ Bool player_test_fall(struct task_work *work, struct player_motion *motion,
             njInnerProduct(&record->ground_normal, &world_gravity) <
                 -NEAR_LEVEL &&
             record->spd.x >= record->consts.trot_speed &&
+#ifdef NONMATCHING
+            /* faster: compare squared magnitude without FSQRT */
+            njScalor2(&record->wall_normal) == 0.0F) {
+#else
             njScalor(&record->wall_normal) == 0.0F) {
+#endif
             if (((world_gravity.y < -GRAVITY_STRAIGHT &&
                   record->ground.below_y <= work->pos.y - TEETER_DROP) ||
                  (world_gravity.y > GRAVITY_STRAIGHT &&
@@ -1847,6 +1872,28 @@ Bool player_test_petting(struct task_work *work, struct player_motion *motion,
                 } else {
                     near = PET_NEAR;
                 }
+#ifdef NONMATCHING
+                /* faster: compare squared magnitude without FSQRT and reuse
+                 * njUnitVector's returned length */
+                {
+                    Float way2 = njScalor2(&way);
+                    Float near1 = near + 1.0F;
+
+                    if (way2 >= near * near) {
+                        if (way2 >= near1 * near1) {
+                            njUnitVector(&way);
+                        } else {
+                            near = njUnitVector(&way) - near;
+                            way.x *= near;
+                            way.y *= near;
+                            way.z *= near;
+                        }
+                        work->pos.x += way.x;
+                        work->pos.y += way.y;
+                        work->pos.z += way.z;
+                    }
+                }
+#else
                 if (njScalor(&way) >= near) {
                     if (njScalor(&way) >= near + 1.0F) {
                         njUnitVector(&way);
@@ -1861,6 +1908,7 @@ Bool player_test_petting(struct task_work *work, struct player_motion *motion,
                     work->pos.y += way.y;
                     work->pos.z += way.z;
                 }
+#endif
             }
             return TRUE;
         }
@@ -2063,9 +2111,16 @@ void player_start_push(struct task_work *work, struct player_motion *motion,
     record->anim.next = ANIM_PUSH_START;
     work->flags &=
         ~(PLAYER_WORK_BALL | PLAYER_WORK_ATTACK | PLAYER_WORK_ON_PATH);
+#ifdef NONMATCHING
+    /* The push can start on the step contact ends. Keep the aim then. */
+    if (!player_push_direction(work, record, &away, TRUE)) {
+        return;
+    }
+#else
     if (!player_dir_from_offer(work, record, &away)) {
         collision_get_normal(work, &away);
     }
+#endif
     motion->aim_y = (Angle)(atan2f(-away.z, -away.x) * ANGLE_PER_RADIAN);
 }
 
@@ -2560,12 +2615,20 @@ static void look_step(struct task *task)
             ahead.y = ahead.z = 0.0F;
             ahead.x = 1.0F;
             turn_to_world(work, &ahead);
+#ifdef NONMATCHING
+            /* the kernel turns by SH4ZAM in place of the matrix calls below.
+             * look_pos is an offset on the target in its axes, far below
+             * turn.h's 10^38 */
+            zam_vec3_turn_yxz(target->ang.x, target->ang.y, target->ang.z,
+                              &record->look_pos.x, &eyes.x);
+#else
             njPushMatrix(&_nj_unit_matrix_);
             njRotateZ(NULL, target->ang.z);
             njRotateX(NULL, target->ang.x);
             njRotateY(NULL, target->ang.y);
             njCalcVector(NULL, &record->look_pos, &eyes);
             njPopMatrixEx();
+#endif
             njAddVector(&eyes, &target->pos);
             njSubVector(&eyes, &shape->center);
             vector_get_angles(&eyes, &ahead, ang);
@@ -2597,7 +2660,13 @@ static void look_step(struct task *task)
 #endif
 #endif
 /* an afterimage task's extra: a fading copy of a player */
+#ifdef NONMATCHING
+/* GCC warns where another structure would hold this one, and its
+ * matrix, off the 8 bytes that SH4ZAM's pair moves need */
+struct HELD_ON_8 afterimage {
+#else
 struct afterimage {
+#endif
     NJS_MATRIX matrix; /* where it draws */
     Sint8 slot; /* the player's. the copy ends once the slot has no work */
     /* its constant material's alpha, which falls from AFTERIMAGE_ALPHA by
@@ -2735,7 +2804,12 @@ void player_ripple(int slot, NJS_POINT3 *pos, struct angles *ang)
     if (pos->y > work->pos.y + record->consts.height) {
         return;
     }
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (njScalor2(&record->spd) == 0.0F) {
+#else
     if (njScalor(&record->spd) == 0.0F) {
+#endif
         return;
     }
     if (!((Float)rand() * RAND_SCALE > RIPPLE_CHANCE)) {
@@ -2764,7 +2838,13 @@ void player_splash(int slot, NJS_POINT3 *pos, struct angles *ang)
     if (player_hooks.splash == NULL) {
         return;
     }
+#ifdef NONMATCHING
+    /* faster: compare squared magnitude without FSQRT */
+    if (!(njScalor2(&player_records[slot]->spd) >
+          SPLASH_SLOWEST * SPLASH_SLOWEST)) {
+#else
     if (!(njScalor(&player_records[slot]->spd) > SPLASH_SLOWEST)) {
+#endif
         return;
     }
     if (_builtin_fabsf(player_work[slot]->pos.y -
@@ -3436,6 +3516,13 @@ static void flute_locate(NJS_CNK_OBJECT *object)
     NJS_POINT3 pos;
     NJS_VECTOR dir;
 
+#ifdef NONMATCHING
+    /* flute_step gives off its notes from the node this keeps, so a split
+     * frame's first picture keeps none (engine/dc/port.h) */
+    if (present_first) {
+        return;
+    }
+#endif
     pos.x = pos.y = pos.z = 0.0F;
     if (flute_drawing != NULL) {
         if (object == &mystic_flute_object) {
@@ -3477,8 +3564,22 @@ static void flute_draw(struct task *task)
     if (flute->shown == 1) {
         flute_drawing = flute;
         njCnkSetMotionCallback(flute_locate);
+#ifdef NONMATCHING
+        /* faster: the view matrix in XMTRX is rigid, so invert it in place via
+         * SH4ZAM when a stack slot is free; fall back to in-memory inversion if
+         * the matrix stack is full so a failed push never pops the caller */
+        if (njPushMatrixEx()) {
+            shz_xmtrx_invert_rigid();
+            njGetMatrix(&view_to_world);
+            njPopMatrixEx();
+        } else {
+            njGetMatrix(&view_to_world);
+            njInvertMatrix(&view_to_world);
+        }
+#else
         njGetMatrix(&view_to_world);
         njInvertMatrix(&view_to_world);
+#endif
         alpha = (Uint32)(flute->alpha * 255.0F);
         if (alpha > 255) {
             alpha = 255;
@@ -3508,9 +3609,17 @@ static void flute_draw(struct task *task)
         }
         njPushMatrixEx();
         njTranslateEx(&work->pos);
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's fused turn about z, x and y, in the order of the
+         * calls below, from one batch of FSCAs and three FTRVs
+         * (test_zam.TurnedUnitMatrices) */
+        shz_xmtrx_rotate_zxy_u16((Uint16)work->ang.z, (Uint16)work->ang.x,
+                                 (Uint16)(HALF_TURN - work->ang.y));
+#else
         njRotateZ(NULL, work->ang.z);
         njRotateX(NULL, work->ang.x);
         njRotateY(NULL, HALF_TURN - work->ang.y);
+#endif
         njScaleEx(&work->scl);
         njCnkSimpleDrawMotion(flute->object, flute->motion, record->anim.frame);
         njPopMatrixEx();

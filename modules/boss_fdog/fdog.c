@@ -62,6 +62,12 @@ static NJS_POINT3 fdog_laser_pos;
 static NJS_POINT3 fdog_gun_pos;
 static NJS_MATRIX fdog_view_to_world;
 static NJS_MATRIX fdog_view_to_body;
+#ifdef NONMATCHING
+/* the busy word of a beam's shots, where the image hands them the sight's
+ * lock. a shot's bomb clears the word as the bomb ends, which can come after
+ * the beam has freed the sight */
+static Sint32 beam_busy;
+#endif
 
 /* the Flying Dog's modes, in its work's mode */
 enum fdog_mode {
@@ -590,9 +596,16 @@ static void fdog_jets(struct task *task, NJS_VECTOR *scale)
     Sint8 i;
 
     njPushMatrix(&_nj_unit_matrix_);
+#ifdef NONMATCHING
+    /* faster: SH4ZAM's fused YZX rotation initialization replaces three single
+     * turns on the unit matrix (test_zam.TurnedUnitMatrices) */
+    shz_xmtrx_init_rotation_yzx_u16((Uint16)work->ang.y, (Uint16)work->ang.z,
+                                    (Uint16)work->ang.x);
+#else
     njRotateY(NULL, work->ang.y);
     njRotateZ(NULL, work->ang.z);
     njRotateX(NULL, work->ang.x);
+#endif
     /* @hack spelling: the pitches, the rolls and the jets' points walked by
      * pointers, where an index would do */
     pitch = jet_pitch;
@@ -1008,14 +1021,34 @@ static void fdog_charge(struct task *task)
             angle.z += MECH_BOSS_TURRET_TILT;
             node_aim_set(parts->turret_aim, &angle);
         }
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * 0.1F;
+            mover->acc.z += sincos.cos * 0.1F;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * 0.1F;
         mover->acc.z += njCos(work->ang.y) * 0.1F;
+#endif
         mover->spd.x *= 0.96F;
         mover->spd.z *= 0.96F;
         fdog_steer(task, 0.068F);
     } else {
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * 0.12F;
+            mover->acc.z += sincos.cos * 0.12F;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * 0.12F;
         mover->acc.z += njCos(work->ang.y) * 0.12F;
+#endif
         mover->spd.x *= 0.97F;
         mover->spd.z *= 0.97F;
         fdog_steer(task, 0.075F);
@@ -1086,8 +1119,18 @@ static void fdog_come_round(struct task *task)
         }
         break;
     }
+#ifdef NONMATCHING
+    /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+    {
+        shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+        mover->acc.x += sincos.sin * 0.11F;
+        mover->acc.z += sincos.cos * 0.11F;
+    }
+#else
     mover->acc.x += njSin(work->ang.y) * 0.11F;
     mover->acc.z += njCos(work->ang.y) * 0.11F;
+#endif
     mover->spd.x *= 0.94F;
     mover->spd.z *= 0.94F;
     fdog_steer(task, 0.075F);
@@ -1131,8 +1174,18 @@ static void fdog_stop(struct task *task)
         work->flags &= ~FDOG_PITCHED;
         ++work->submode;
     case 1:
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * 0.12F;
+            mover->acc.z += sincos.cos * 0.12F;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * 0.12F;
         mover->acc.z += njCos(work->ang.y) * 0.12F;
+#endif
         mover->spd.x *= 0.97F;
         mover->spd.z *= 0.97F;
         /* @hack spelling: the steer named through its second name, where
@@ -1462,8 +1515,18 @@ static void fdog_hit(struct task *task)
         sound_play_at_for(MECH_BOSS_SOUND_ENGINE, MECH_BOSS_SECOND_KEY(task),
                           MECH_BOSS_SOUND_PRIORITY, CHARGE_VOLUME,
                           MECH_BOSS_ENGINE_SOUND_STEPS, &work->pos);
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * 0.12F;
+            mover->acc.z += sincos.cos * 0.12F;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * 0.12F;
         mover->acc.z += njCos(work->ang.y) * 0.12F;
+#endif
         mover->spd.x *= 0.97F;
         mover->spd.z *= 0.97F;
         fdog_steer(task, 0.075F);
@@ -1487,15 +1550,35 @@ static void fdog_hit(struct task *task)
                 ++work->submode;
             }
         }
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * 0.115F;
+            mover->acc.z += sincos.cos * 0.115F;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * 0.115F;
         mover->acc.z += njCos(work->ang.y) * 0.115F;
+#endif
         mover->spd.x *= 0.94F;
         mover->spd.z *= 0.94F;
         fdog_steer(task, 0.075F);
         break;
     case 5:
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * 0.115F;
+            mover->acc.z += sincos.cos * 0.115F;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * 0.115F;
         mover->acc.z += njCos(work->ang.y) * 0.115F;
+#endif
         mover->spd.x *= 0.96F;
         mover->spd.z *= 0.96F;
         fdog_steer(task, 0.075F);
@@ -1516,8 +1599,18 @@ static void fdog_hit(struct task *task)
             ++work->submode;
         }
     case 6:
+#ifdef NONMATCHING
+        /* faster: SH4ZAM's FSCA gives the sine and cosine at once */
+        {
+            shz_sincos_t sincos = shz_sincosu16((Uint16)work->ang.y);
+
+            mover->acc.x += sincos.sin * 0.12F;
+            mover->acc.z += sincos.cos * 0.12F;
+        }
+#else
         mover->acc.x += njSin(work->ang.y) * 0.12F;
         mover->acc.z += njCos(work->ang.y) * 0.12F;
+#endif
         mover->spd.x *= 0.97F;
         mover->spd.z *= 0.97F;
         fdog_steer(task, 0.068F);
@@ -1708,6 +1801,16 @@ static void fdog_beam(struct task *task)
     struct mover *mover = task->motion.p;
     struct fdog_parts *parts = record->own;
 
+#ifdef NONMATCHING
+    /* this side holds the sight still from a shot until the shot's bomb ends,
+     * as the image's lock does. each beam starts beam_busy at 0, as each new
+     * sight's lock starts: a shot killed with its gun leaves the word at 1 */
+    if (work->submode == 0) {
+        beam_busy = 0;
+    } else {
+        *mech_boss_sight_lock(parts->sight) = beam_busy;
+    }
+#endif
     switch (work->submode) {
     case 0:
         if (record->power > 1.0F) {
@@ -1761,8 +1864,17 @@ static void fdog_beam(struct task *task)
         }
         break;
     case 2:
+#ifdef NONMATCHING
+        /* this side hands the shot beam_busy, which its bomb clears even after
+         * the sight is freed. the lock takes the fire's 1 at once, as the
+         * image's does */
+        mech_boss_beam_gun_fire(parts->beam_gun, &parts->sight->work->pos,
+                                &beam_busy);
+        *mech_boss_sight_lock(parts->sight) = beam_busy;
+#else
         mech_boss_beam_gun_fire(parts->beam_gun, &parts->sight->work->pos,
                                 mech_boss_sight_lock(parts->sight));
+#endif
         ++work->submode;
         break;
     case 3:
@@ -1781,6 +1893,13 @@ static void fdog_beam(struct task *task)
         if (--work->timer == 0) {
             task_kill(parts->beam_gun);
             parts->beam_gun = NULL;
+            /* @bug memory: ends the sight while the last shot's bomb may
+             * still write its lock. the task_kill at 0x8c502da8 ends the
+             * sight 31 steps after the shot. the bomb clears the lock as it
+             * ends, at 0x8c5422fa, 58 steps after it starts: it grows for 8,
+             * holds its size for 30 and fades for 20. so where the last shot
+             * sets off a bomb, the bomb writes into the freed sight. fdog_hit
+             * and fdog_step end the sight without waiting for the bomb */
             task_kill(parts->sight);
             parts->sight = NULL;
             if (work->flags & FDOG_GLIDE_VIEW) {

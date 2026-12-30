@@ -4,6 +4,20 @@
 #include <ninja.h>
 #include <sg_xpt.h>
 
+#ifdef NONMATCHING
+/* faster: wrap key indices in [0, nbkeys) without software integer division
+ * (__udivsi3_i4i) */
+static inline Uint32 key_next(Uint32 index, Uint32 nb)
+{
+    return (index + 1U < nb) ? (index + 1U) : 0U;
+}
+
+static inline Uint32 key_prev(Uint32 index, Uint32 nb)
+{
+    return (index > 0U) ? (index - 1U) : (nb - 1U);
+}
+#endif
+
 /* the member exports these functions, though no header of the SDK declares
  * them */
 /* NOLINTBEGIN(misc-use-internal-linkage) */
@@ -36,6 +50,25 @@ void (*_nj_cnk_shapelink_data_[2])(NJS_CNK_OBJECT *object);
 Float njCnkGetLinkSplineKFdata(NJS_MKEY_P *key, Uint32 index, Uint32 nbkeys,
                                void **out)
 {
+#ifdef NONMATCHING
+    /* faster: avoid 3x % nbkeys software division, divisor[2] stack init, and
+     * redundant FSRRA when span <= 0 */
+    Uint32 next_i = key_next(index, nbkeys);
+    NJS_MKEY_P *before = &key[key_prev(index, nbkeys)];
+    NJS_MKEY_P *at = &key[index];
+    NJS_MKEY_P *next = &key[next_i];
+    NJS_MKEY_P *after = &key[key_next(next_i, nbkeys)];
+    Sint32 span = (Sint32)(next->keyframe - at->keyframe);
+    Float dt = _nj_shapelink_data_info_[_nj_mot_current_data_].frame -
+               (Float)at->keyframe;
+    Float t = (span > 0) ? shz_divf_fsrra(dt, (Float)span) : dt;
+
+    out[0] = before->key;
+    out[1] = at->key;
+    out[2] = next->key;
+    out[3] = after->key;
+    return t;
+#else
     /* @hack spelling: the divisor picked from an array of 1 and the span,
      * where a conditional would do */
     Float divisor[2] = {1.0F, 1.0F};
@@ -54,11 +87,26 @@ Float njCnkGetLinkSplineKFdata(NJS_MKEY_P *key, Uint32 index, Uint32 nbkeys,
     out[2] = next->key;
     out[3] = after->key;
     return t;
+#endif
 }
 
 Float njCnkGetLinkLinearKFdata(NJS_MKEY_P *key, Uint32 index, Uint32 nbkeys,
                                void **out)
 {
+#ifdef NONMATCHING
+    /* faster: avoid % nbkeys software division, divisor[2] stack init, and
+     * redundant FSRRA when span <= 0 */
+    NJS_MKEY_P *at = &key[index];
+    NJS_MKEY_P *next = &key[key_next(index, nbkeys)];
+    Sint32 span = (Sint32)(next->keyframe - at->keyframe);
+    Float dt = _nj_shapelink_data_info_[_nj_mot_current_data_].frame -
+               (Float)at->keyframe;
+    Float t = (span > 0) ? shz_divf_fsrra(dt, (Float)span) : dt;
+
+    out[0] = at->key;
+    out[1] = next->key;
+    return t;
+#else
     /* @hack spelling: the divisor picked from an array of 1 and the span,
      * where a conditional would do */
     Float divisor[2] = {1.0F, 1.0F};
@@ -73,11 +121,26 @@ Float njCnkGetLinkLinearKFdata(NJS_MKEY_P *key, Uint32 index, Uint32 nbkeys,
     out[0] = at->key;
     out[1] = next->key;
     return t;
+#endif
 }
 
 Float njCnkGetLinkLinearKFdataU(NJS_MKEY_P *key, Uint32 index, Uint32 nbkeys,
                                 void **out)
 {
+#ifdef NONMATCHING
+    /* faster: avoid % nbkeys software division, divisor[2] stack init, and
+     * redundant FSRRA when span <= 0 */
+    NJS_MKEY_P *at = &key[index];
+    NJS_MKEY_P *next = &key[key_next(index, nbkeys)];
+    Sint32 span = (Sint32)(next->keyframe - at->keyframe);
+    Float dt = _nj_shapelink_data_info_[_nj_mot_current_data_].frame -
+               (Float)at->keyframe;
+    Float t = (span > 0) ? shz_divf_fsrra(dt, (Float)span) : dt;
+
+    out[0] = at->key;
+    out[1] = next->key;
+    return t;
+#else
     /* @hack spelling: the divisor picked from an array of 1 and the span,
      * where a conditional would do */
     Float divisor[2] = {1.0F, 1.0F};
@@ -92,6 +155,7 @@ Float njCnkGetLinkLinearKFdataU(NJS_MKEY_P *key, Uint32 index, Uint32 nbkeys,
     out[0] = at->key;
     out[1] = next->key;
     return t;
+#endif
 }
 
 void njCnkInterpolatesBF3(NJS_POINT3 *p0, NJS_POINT3 *p1, NJS_POINT3 *p2,
@@ -103,9 +167,19 @@ void njCnkInterpolatesBF3(NJS_POINT3 *p0, NJS_POINT3 *p1, NJS_POINT3 *p2,
     Float w3 = 3.0F * t * t * s;
     Float w1 = t * t * t;
 
+#ifdef NONMATCHING
+    /* faster: SH4ZAM's dot products weigh the keys in place of the shipped sums
+     */
+    shz_vec3_deref(&out->x) =
+        shz_vec4_dot3(shz_vec4_init(w0, w1, w2, w3),
+                      shz_vec4_init(p0->x, p1->x, p2->x, p3->x),
+                      shz_vec4_init(p0->y, p1->y, p2->y, p3->y),
+                      shz_vec4_init(p0->z, p1->z, p2->z, p3->z));
+#else
     out->x = (p0->x * w0) + (p1->x * w1) + (p2->x * w2) + (p3->x * w3);
     out->y = (p0->y * w0) + (p1->y * w1) + (p2->y * w2) + (p3->y * w3);
     out->z = (p0->z * w0) + (p1->z * w1) + (p2->z * w2) + (p3->z * w3);
+#endif
 }
 
 void njCnkShapeLinkData0(NJS_CNK_OBJECT *object)

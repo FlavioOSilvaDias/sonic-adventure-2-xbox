@@ -8,8 +8,13 @@ import subprocess
 import tempfile
 
 from config import Image, MAIN, fail, save
+from dc_memory import AREAS_H, numbers
 from dc_overlay import ET_EXEC, MODELS, MOTIONS, Elf, chao_banks, physical, verify_header
 from tool_process import run
+
+# a GD sector's bytes, GDD_FS_SCTSIZE: the loader reads a file in whole
+# sectors
+SECTOR = 2048
 
 
 def resident_startup(elf, data):
@@ -26,7 +31,8 @@ def resident_startup(elf, data):
             or struct.unpack_from('<I', data, 0x2c)[0] != elf.defined.get('__INIT')):
         raise ValueError(f'{elf.path}: invalid boot entry or startup record')
     first, middle, second, end = (word(n) for n in ('__B_BGN', '__B_END', '__BSG_BGN', '__BSG_END'))
-    if not (first == bss.address and first < middle == second < end == bss.address + bss.size):
+    if not (first == bss.address and first < middle == second <= end == bss.address + bss.size
+            and first % 4 == 0 and middle % 4 == 0 and end % 4 == 0):
         raise ValueError(f'{elf.path}: startup does not clear the complete BSS')
     if word('__D_BGN') != word('__D_END') or word('__DSG_BGN') != word('__DSG_END'):
         raise ValueError(f'{elf.path}: initialized resident data must run in place')
@@ -78,7 +84,9 @@ def payload(name, elf):
             raise ValueError(f'{elf.path}: {section.name} lies outside the image')
         stored = output[start:start + section.size]
         if section.kind == 8 or section.name == '.bss':
-            if section.name != '.bss' or any(stored) or (not resident and len(stored) != section.size):
+            # the resident's file stores no byte of the BSS startup clears,
+            # which would take sectors before its fixed end on the disc
+            if section.name != '.bss' or any(stored) or len(stored) != (0 if resident else section.size):
                 raise ValueError(f'{elf.path}: invalid BSS at {section.address:#010x}')
         elif stored != elf.contents(section):
             raise ValueError(f'{elf.path}: stored bytes differ in {section.name}')
@@ -105,9 +113,13 @@ def publish(name, root, prskit):
         if layout.compressed:
             packed = work / 'image.prs'
             run([prskit, 'compress', binary, packed], check=True)
-            # loader_read_prs reads complete GD sectors into the two-megabyte WORK_AREA.
-            if packed.stat().st_size > 2 * 1024 * 1024:
-                raise ValueError(f'{layout.file}: PRS exceeds the loader workspace')
+            # loader_read_prs_checked reads a program's PRS into WORK_AREA, up
+            # to WORK_AREA_END, in whole sectors, as dc_loads.py holds a prs
+            # row's file to
+            area = numbers(AREAS_H, ('WORK_AREA', 'WORK_AREA_END'))
+            sectors = -(-packed.stat().st_size // SECTOR)
+            if sectors > (area['WORK_AREA_END'] - area['WORK_AREA']) // SECTOR:
+                raise ValueError(f"{layout.file}: PRS takes {sectors} sectors, past WORK_AREA's in {AREAS_H}")
             decoded = work / 'decoded.bin'
             run([prskit, 'decompress', packed, decoded], check=True)
             if decoded.read_bytes() != raw:
